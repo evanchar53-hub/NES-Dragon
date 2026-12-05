@@ -2,6 +2,7 @@ package com.evan.nesdragon
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -62,7 +63,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,6 +119,22 @@ private fun createApuAudioTrack(): AudioTrack {
         .build().apply {
             play()
         }
+}
+
+@Composable
+private fun rememberDrawableBitmap(resName: String): ImageBitmap {
+    val context = LocalContext.current
+    return remember(resName) {
+        val resId = context.resources.getIdentifier(resName, "drawable", context.packageName)
+        val decoded = if (resId != 0) {
+            BitmapFactory.decodeResource(context.resources, resId)
+        } else {
+            null
+        }
+        (decoded ?: Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(214, 40, 40))
+        }).asImageBitmap()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -249,7 +265,8 @@ class MainActivity : ComponentActivity() {
             val stickX = event.getAxisValue(MotionEvent.AXIS_X)
             val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
 
-            var mask = pressedMask and (NesButtons.LEFT or NesButtons.RIGHT or NesButtons.UP or NesButtons.DOWN).inv()
+            var mask = pressedMask and
+                (NesButtons.LEFT or NesButtons.RIGHT or NesButtons.UP or NesButtons.DOWN).inv()
             if (hatX < -0.5f || stickX < -0.5f) mask = mask or NesButtons.LEFT
             if (hatX > 0.5f || stickX > 0.5f) mask = mask or NesButtons.RIGHT
             if (hatY < -0.5f || stickY < -0.5f) mask = mask or NesButtons.UP
@@ -430,7 +447,7 @@ private fun DragonBannerHeader(
             )
         ) {
             Text(
-                text = "LUNA PAD\nMAP",
+                text = "LUNA PAD MAP",
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
             )
@@ -448,8 +465,8 @@ private fun DragonRomSelectorScreen(
     var focusedRom by remember { mutableStateOf(roms.firstOrNull()) }
     val cardShape = RoundedCornerShape(2.dp)
 
-    val dragonIconBitmap = ImageBitmap.imageResource(id = R.drawable.nes_dragon_icon)
-    val dragonBannerBitmap = ImageBitmap.imageResource(id = R.drawable.nes_dragon_banner_art)
+    val dragonIconBitmap = rememberDrawableBitmap("nes_dragon_icon")
+    val dragonBannerBitmap = rememberDrawableBitmap("nes_dragon_banner_art")
 
     Column(
         modifier = Modifier
@@ -613,7 +630,12 @@ private fun LunaMapperScreen(
                     shape = shape,
                     colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.Crimson)
                 ) {
-                    Text("DONE", color = DragonPalette.Gold, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "DONE",
+                        color = DragonPalette.Gold,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -695,7 +717,7 @@ private fun DragonEmulatorScreen(
     val bitmap = remember {
         Bitmap.createBitmap(NesCore.SCREEN_WIDTH, NesCore.SCREEN_HEIGHT, Bitmap.Config.ARGB_8888)
     }
-    val dragonIconBitmap = ImageBitmap.imageResource(id = R.drawable.nes_dragon_icon)
+    val dragonIconBitmap = rememberDrawableBitmap("nes_dragon_icon")
     val audioTrack = remember { createApuAudioTrack() }
     var frameCounter by remember { mutableIntStateOf(0) }
     var statusBanner by remember { mutableStateOf("") }
@@ -781,4 +803,69 @@ private fun DragonEmulatorScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
                     bitmap = dragonIconBitmap,
-                    contentDescription =
+                    contentDescription = "NES Dragon Emblem",
+                    filterQuality = FilterQuality.None,
+                    modifier = Modifier.size(32.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "NES DRAGON // ${romTitle.uppercase()} [0x${buttonMask.toString(16).uppercase()}] $statusBanner",
+                    color = DragonPalette.Gold,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val saved = SaveStateManager.saveState(context, romTitle, 1, nesCore.exportStateBytes())
+                        statusBanner = if (saved) "• SAVED SLOT 1" else "• SAVE FAILED"
+                    },
+                    shape = RoundedCornerShape(2.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelFocused)
+                ) {
+                    Text(
+                        text = "SAVE",
+                        color = DragonPalette.Gold,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Button(
+                    onClick = {
+                        val bytes = SaveStateManager.loadState(context, romTitle, 1)
+                        statusBanner = if (bytes != null && nesCore.importStateBytes(bytes)) {
+                            "• LOADED SLOT 1"
+                        } else {
+                            "• NO SAVE"
+                        }
+                    },
+                    shape = RoundedCornerShape(2.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelFocused)
+                ) {
+                    Text(
+                        text = "LOAD",
+                        color = DragonPalette.Gold,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Button(
+                    onClick = onExitToMenu,
+                    shape = RoundedCornerShape(2.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DragonPalette.Crimson,
+                        contentColor = DragonPalette.Gold
+                    )
+                ) {
+                    Text(
+                        text = "EJECT",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
