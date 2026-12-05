@@ -266,8 +266,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun IntroVideoScreen(onFinished: () -> Unit) {
     val context = LocalContext.current
-    val videoUri = remember {
-        Uri.parse("android.resource://${context.packageName}/${R.raw.nes_dragon_intro}")
+    val rawResId = remember {
+        context.resources.getIdentifier("nes_dragon_intro", "raw", context.packageName)
+    }
+
+    LaunchedEffect(rawResId) {
+        if (rawResId == 0) {
+            onFinished()
+        }
+    }
+
+    if (rawResId == 0) return
+
+    val videoUri = remember(rawResId) {
+        Uri.parse("android.resource://${context.packageName}/$rawResId")
     }
 
     Box(
@@ -769,59 +781,4 @@ private fun DragonEmulatorScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
                     bitmap = dragonIconBitmap,
-                    contentDescription = "NES Dragon Emblem",
-                    filterQuality = FilterQuality.None,
-                    modifier = Modifier.size(32.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "NES DRAGON // ${romTitle.uppercase()} [0x${buttonMask.toString(16).uppercase()}] $statusBanner",
-                    color = DragonPalette.Gold,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val saved = SaveStateManager.saveState(context, romTitle, 1, nesCore.exportStateBytes())
-                        statusBanner = if (saved) "• SAVED SLOT 1" else "• SAVE FAILED"
-                    },
-                    shape = RoundedCornerShape(2.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelFocused)
-                ) {
-                    Text("SAVE", color = DragonPalette.Gold, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = {
-                        val bytes = SaveStateManager.loadState(context, romTitle, 1)
-                        statusBanner = if (bytes != null && nesCore.importStateBytes(bytes)) {
-                            "• LOADED SLOT 1"
-                        } else {
-                            "• NO SAVE"
-                        }
-                    },
-                    shape = RoundedCornerShape(2.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelFocused)
-                ) {
-                    Text("LOAD", color = DragonPalette.Gold, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = onExitToMenu,
-                    shape = RoundedCornerShape(2.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DragonPalette.Crimson,
-                        contentColor = DragonPalette.Gold
-                    )
-                ) {
-                    Text(
-                        text = "EJECT",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
+                    contentDescription =
