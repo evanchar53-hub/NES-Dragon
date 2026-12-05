@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.evan.nesdragon.emu.ControllerMapper
 import com.evan.nesdragon.emu.NesButtons
 import com.evan.nesdragon.emu.NesCore
@@ -122,6 +125,7 @@ class MainActivity : ComponentActivity() {
     private val nesCore = NesCore()
     private lateinit var controllerMapper: ControllerMapper
     private var pressedMask by mutableIntStateOf(0)
+    private var showIntroVideo by mutableStateOf(true)
     private var activeRomTitle by mutableStateOf<String?>(null)
     private var showControllerMapper by mutableStateOf(false)
     private var listeningForButton by mutableStateOf<Int?>(null)
@@ -133,7 +137,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 val currentTitle = activeRomTitle
-                if (showControllerMapper) {
+                if (showIntroVideo) {
+                    IntroVideoScreen(
+                        onFinished = { showIntroVideo = false }
+                    )
+                } else if (showControllerMapper) {
                     LunaMapperScreen(
                         controllerMapper = controllerMapper,
                         listeningForButton = listeningForButton,
@@ -178,6 +186,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (showIntroVideo) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                showIntroVideo = false
+            }
+            return true
+        }
+
         val pendingBtn = listeningForButton
         if (showControllerMapper && pendingBtn != null) {
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -224,7 +239,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (activeRomTitle != null &&
+        if (!showIntroVideo &&
+            activeRomTitle != null &&
             event.isFromSource(InputDevice.SOURCE_JOYSTICK) &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
@@ -244,6 +260,52 @@ class MainActivity : ComponentActivity() {
             return true
         }
         return super.onGenericMotionEvent(event)
+    }
+}
+
+@Composable
+private fun IntroVideoScreen(onFinished: () -> Unit) {
+    val context = LocalContext.current
+    val videoUri = remember {
+        Uri.parse("android.resource://${context.packageName}/${R.raw.nes_dragon_intro}")
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable { onFinished() },
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setVideoURI(videoUri)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = false
+                        start()
+                    }
+                    setOnCompletionListener {
+                        onFinished()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        onFinished()
+                        true
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Text(
+            text = "PRESS ANY BUTTON TO SKIP",
+            color = DragonPalette.Gold.copy(alpha = 0.75f),
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(24.dp)
+        )
     }
 }
 
