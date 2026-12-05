@@ -4,8 +4,20 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+object NesButtons {
+    const val A = 1 shl 0
+    const val B = 1 shl 1
+    const val SELECT = 1 shl 2
+    const val START = 1 shl 3
+    const val UP = 1 shl 4
+    const val DOWN = 1 shl 5
+    const val LEFT = 1 shl 6
+    const val RIGHT = 1 shl 7
+}
 
 class NesCore {
 
@@ -31,14 +43,11 @@ class NesCore {
             0xFFF36AFF.toInt(), 0xFFFE6ECC.toInt(), 0xFFFE8170.toInt(), 0xFFEA9E22.toInt(),
             0xFFBCBE00.toInt(), 0xFF88D800.toInt(), 0xFF5CE430.toInt(), 0xFF45E082.toInt(),
             0xFF48CDDE.toInt(), 0xFF4F4F4F.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
-            0xFFC0DFSS.toInt(), 0xFFA6D2FF.toInt(), 0xFFB8C6FF.toInt(), 0xFFD0B8FF.toInt(),
+            0xFFC0DFFF.toInt(), 0xFFA6D2FF.toInt(), 0xFFB8C6FF.toInt(), 0xFFD0B8FF.toInt(),
             0xFFE6B2FF.toInt(), 0xFFF4B4EC.toInt(), 0xFFF6BEB8.toInt(), 0xFFECD096.toInt(),
             0xFFD6DE7B.toInt(), 0xFFBCE878.toInt(), 0xFFA6EE95.toInt(), 0xFF9CECC0.toInt(),
             0xFFA0E4E8.toInt(), 0xFFA0A0A0.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt()
-        ).map { color ->
-            // Fix any typoed hex literal safely
-            if (color == 0xFFC0DFSS.toInt()) 0xFFC0DFFF.toInt() else color
-        }.toIntArray()
+        )
     }
 
     val frameBuffer = IntArray(SCREEN_WIDTH * SCREEN_HEIGHT) { 0xFF000000.toInt() }
@@ -70,7 +79,7 @@ class NesCore {
     private var controllerStrobe = false
 
     // PPU state
-    private val vram = ByteArray(0x1000) // 4 KB nametable RAM
+    private val vram = ByteArray(0x1000)
     private val paletteRam = ByteArray(32)
     private val oam = ByteArray(256)
     private var oamAddr = 0
@@ -78,8 +87,8 @@ class NesCore {
     private var ppuCtrl = 0
     private var ppuMask = 0
     private var ppuStatus = 0
-    private var vramAddr = 0 // loopy v
-    private var tempAddr = 0 // loopy t
+    private var vramAddr = 0
+    private var tempAddr = 0
     private var fineX = 0
     private var writeToggle = false
     private var ppuDataBuffer = 0
@@ -188,7 +197,6 @@ class NesCore {
                 }
             }
 
-            // Advance ~113.66 CPU cycles per scanline
             val lineCycles = if (scanline % 3 == 0) 114 else 113
             for (c in 0 until lineCycles) {
                 cycle = c
@@ -268,10 +276,6 @@ class NesCore {
         status = 0x24
         pc = readCpu16(0xFFFC)
     }
-
-    // -------------------------------------------------------------------------
-    // Mapper & Memory Bus
-    // -------------------------------------------------------------------------
 
     private fun readCpu(addr: Int): Int {
         val a16 = addr and 0xFFFF
@@ -438,7 +442,6 @@ class NesCore {
     }
 
     private fun writeMmc3(addr: Int, value: Int) {
-        val even = (addr and 0x01) == 0
         when (addr and 0xE001) {
             0x8000 -> mmc3BankSelect = value
             0x8001 -> mmc3Banks[mmc3BankSelect and 0x07] = value
@@ -485,10 +488,9 @@ class NesCore {
     }
 
     private fun mapMmc1ChrOffset(addr: Int): Int {
-        val total1k = max(1, chrRom.size / 1024)
         val chrMode = (mmc1Control ushr 4) and 0x01
         return if (chrMode == 0) {
-            val bank4k = (mmc1ChrBank0 and 0x1E)
+            val bank4k = mmc1ChrBank0 and 0x1E
             val base = (bank4k * 1024) % max(1, chrRom.size)
             (base + (addr and 0x0FFF)) % chrRom.size
         } else {
@@ -521,8 +523,8 @@ class NesCore {
         val table = index ushr 10
         val offset = index and 0x03FF
         val mappedTable = when (mirrorMode) {
-            0 -> if (table < 2) 0 else 1 // Horizontal mirroring
-            1 -> table and 0x01 // Vertical mirroring
+            0 -> if (table < 2) 0 else 1
+            1 -> table and 0x01
             2 -> 0
             3 -> 1
             else -> table and 0x03
@@ -639,12 +641,8 @@ class NesCore {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // PPU Scanline Renderer
-    // -------------------------------------------------------------------------
-
     private fun paletteColor(index: Int): Int {
-        val idx = (paletteRam[index and 0x1F].toInt() and 0x3F)
+        val idx = paletteRam[index and 0x1F].toInt() and 0x3F
         return NES_PALETTE[idx]
     }
 
@@ -675,7 +673,7 @@ class NesCore {
             val worldY = scrollY + yLine
             val ntX = (worldX / 256) and 0x01
             val ntY = (worldY / 240) and 0x01
-            val ntIndex = ((baseNametable xor (ntX or (ntY shl 1))) and 0x03)
+            val ntIndex = (baseNametable xor (ntX or (ntY shl 1))) and 0x03
             val ntBase = 0x2000 + ntIndex * 0x0400
 
             val tileX = (worldX % 256) / 8
@@ -686,7 +684,7 @@ class NesCore {
             val tileId = readPpuMem(ntBase + tileY * 32 + tileX)
             val attrByte = readPpuMem(ntBase + 0x03C0 + (tileY / 4) * 8 + (tileX / 4))
             val attrShift = (((tileY % 4) / 2) shl 2) or (((tileX % 4) / 2) shl 1)
-            val paletteIdx = ((attrByte ushr attrShift) and 0x03)
+            val paletteIdx = (attrByte ushr attrShift) and 0x03
 
             val plane0 = readPpuMem(bgPatternBase + tileId * 16 + fineTileY)
             val plane1 = readPpuMem(bgPatternBase + tileId * 16 + 8 + fineTileY)
@@ -707,7 +705,6 @@ class NesCore {
         val sprHeight = if (tallSprites) 16 else 8
         val sprPatternBase = if ((ppuCtrl and 0x08) != 0) 0x1000 else 0x0000
 
-        // Render in reverse OAM order so index 0 has highest priority
         for (i in 63 downTo 0) {
             val base = i * 4
             val sprY = (oam[base].toInt() and 0xFF) + 1
@@ -758,10 +755,6 @@ class NesCore {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // APU Synthesizer
-    // -------------------------------------------------------------------------
-
     private fun renderAudioSample(): Short {
         val enabled = apuRegs[0x15].toInt() and 0xFF
         var mix = 0.0
@@ -799,7 +792,7 @@ class NesCore {
             if (timer >= 2) {
                 val freq = 1789773.0 / (32.0 * (timer + 1))
                 triPhase = (triPhase + freq / AUDIO_SAMPLE_RATE) % 1.0
-                val triWave = 1.0 - 4.0 * kotlin.math.abs(triPhase - 0.5)
+                val triWave = 1.0 - 4.0 * abs(triPhase - 0.5)
                 mix += triWave * 0.22
             }
         }
@@ -813,7 +806,7 @@ class NesCore {
             while (noisePhase >= 1.0) {
                 noisePhase -= 1.0
                 val tapBit = if (modeShort) 6 else 1
-                val feedback = ((noiseLfsr and 0x01) xor ((noiseLfsr ushr tapBit) and 0x01))
+                val feedback = (noiseLfsr and 0x01) xor ((noiseLfsr ushr tapBit) and 0x01)
                 noiseLfsr = (noiseLfsr ushr 1) or (feedback shl 14)
                 noiseSample = if ((noiseLfsr and 0x01) == 0) 0.18 else -0.18
             }
@@ -825,10 +818,6 @@ class NesCore {
     }
 
     private fun readApuStatus(): Int = apuRegs[0x15].toInt() and 0x1F
-
-    // -------------------------------------------------------------------------
-    // 6502 CPU Core
-    // -------------------------------------------------------------------------
 
     private fun stepCpuInstruction() {
         if (nmiPending) {
@@ -972,7 +961,6 @@ class NesCore {
     private fun executeOpcode(op: Int) {
         cpuCycles += 2
         when (op) {
-            // LDA
             0xA9 -> { a = imm(); setZN(a) }
             0xA5 -> { a = readCpu(zp()); setZN(a) }
             0xB5 -> { a = readCpu(zpx()); setZN(a) }
@@ -982,21 +970,18 @@ class NesCore {
             0xA1 -> { a = readCpu(indx()); setZN(a) }
             0xB1 -> { a = readCpu(indy()); setZN(a) }
 
-            // LDX
             0xA2 -> { x = imm(); setZN(x) }
             0xA6 -> { x = readCpu(zp()); setZN(x) }
             0xB6 -> { x = readCpu(zpy()); setZN(x) }
             0xAE -> { x = readCpu(abs()); setZN(x) }
             0xBE -> { x = readCpu(absy()); setZN(x) }
 
-            // LDY
             0xA0 -> { y = imm(); setZN(y) }
             0xA4 -> { y = readCpu(zp()); setZN(y) }
             0xB4 -> { y = readCpu(zpx()); setZN(y) }
             0xAC -> { y = readCpu(abs()); setZN(y) }
             0xBC -> { y = readCpu(absx()); setZN(y) }
 
-            // STA
             0x85 -> writeCpu(zp(), a)
             0x95 -> writeCpu(zpx(), a)
             0x8D -> writeCpu(abs(), a)
@@ -1005,7 +990,6 @@ class NesCore {
             0x81 -> writeCpu(indx(), a)
             0x91 -> writeCpu(indy(), a)
 
-            // STX / STY
             0x86 -> writeCpu(zp(), x)
             0x96 -> writeCpu(zpy(), x)
             0x8E -> writeCpu(abs(), x)
@@ -1013,7 +997,6 @@ class NesCore {
             0x94 -> writeCpu(zpx(), y)
             0x8C -> writeCpu(abs(), y)
 
-            // Transfers
             0xAA -> { x = a; setZN(x) }
             0xA8 -> { y = a; setZN(y) }
             0x8A -> { a = x; setZN(a) }
@@ -1021,13 +1004,11 @@ class NesCore {
             0xBA -> { x = sp; setZN(x) }
             0x9A -> { sp = x }
 
-            // Stack
             0x48 -> push(a)
             0x68 -> { a = pop(); setZN(a) }
             0x08 -> push(status or 0x30)
             0x28 -> status = (pop() and 0xEF) or 0x20
 
-            // ADC
             0x69 -> adc(imm())
             0x65 -> adc(readCpu(zp()))
             0x75 -> adc(readCpu(zpx()))
@@ -1037,7 +1018,6 @@ class NesCore {
             0x61 -> adc(readCpu(indx()))
             0x71 -> adc(readCpu(indy()))
 
-            // SBC
             0xE9, 0xEB -> sbc(imm())
             0xE5 -> sbc(readCpu(zp()))
             0xF5 -> sbc(readCpu(zpx()))
@@ -1047,7 +1027,6 @@ class NesCore {
             0xE1 -> sbc(readCpu(indx()))
             0xF1 -> sbc(readCpu(indy()))
 
-            // AND / ORA / EOR
             0x29 -> { a = a and imm(); setZN(a) }
             0x25 -> { a = a and readCpu(zp()); setZN(a) }
             0x35 -> { a = a and readCpu(zpx()); setZN(a) }
@@ -1075,7 +1054,6 @@ class NesCore {
             0x41 -> { a = a xor readCpu(indx()); setZN(a) }
             0x51 -> { a = a xor readCpu(indy()); setZN(a) }
 
-            // BIT
             0x24 -> {
                 val v = readCpu(zp())
                 setFlag(0x02, (a and v) == 0)
@@ -1089,7 +1067,6 @@ class NesCore {
                 setFlag(0x80, (v and 0x80) != 0)
             }
 
-            // CMP / CPX / CPY
             0xC9 -> cmp(a, imm())
             0xC5 -> cmp(a, readCpu(zp()))
             0xD5 -> cmp(a, readCpu(zpx()))
@@ -1107,7 +1084,6 @@ class NesCore {
             0xC4 -> cmp(y, readCpu(zp()))
             0xCC -> cmp(y, readCpu(abs()))
 
-            // INC / DEC / INX / DEX / INY / DEY
             0xE6 -> { val addr = zp(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
             0xF6 -> { val addr = zpx(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
             0xEE -> { val addr = abs(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
@@ -1123,7 +1099,6 @@ class NesCore {
             0xC8 -> { y = (y + 1) and 0xFF; setZN(y) }
             0x88 -> { y = (y - 1) and 0xFF; setZN(y) }
 
-            // Shifts & Rotates
             0x0A -> a = aslVal(a)
             0x06 -> { val addr = zp(); writeCpu(addr, aslVal(readCpu(addr))) }
             0x16 -> { val addr = zpx(); writeCpu(addr, aslVal(readCpu(addr))) }
@@ -1148,7 +1123,6 @@ class NesCore {
             0x6E -> { val addr = abs(); writeCpu(addr, rorVal(readCpu(addr))) }
             0x7E -> { val addr = absx(); writeCpu(addr, rorVal(readCpu(addr))) }
 
-            // Branches
             0x90 -> branch(!getFlag(0x01))
             0xB0 -> branch(getFlag(0x01))
             0xF0 -> branch(getFlag(0x02))
@@ -1158,7 +1132,6 @@ class NesCore {
             0x50 -> branch(!getFlag(0x40))
             0x70 -> branch(getFlag(0x40))
 
-            // Jumps & Subroutines
             0x4C -> pc = abs()
             0x6C -> {
                 val ptr = abs()
@@ -1186,7 +1159,6 @@ class NesCore {
                 pc = readCpu16(0xFFFE)
             }
 
-            // Flags
             0x18 -> setFlag(0x01, false)
             0x38 -> setFlag(0x01, true)
             0x58 -> setFlag(0x04, false)
@@ -1195,7 +1167,6 @@ class NesCore {
             0xD8 -> setFlag(0x80, false)
             0xF8 -> setFlag(0x80, true)
 
-            // NOP
             0xEA, 0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA -> Unit
             0x80, 0x82, 0x89, 0xC2, 0xE2 -> { pc = (pc + 1) and 0xFFFF }
             0x04, 0x44, 0x64 -> { pc = (pc + 1) and 0xFFFF }
@@ -1205,10 +1176,6 @@ class NesCore {
             else -> Unit
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Save States
-    // -------------------------------------------------------------------------
 
     fun exportStateBytes(): ByteArray {
         val baos = ByteArrayOutputStream()
