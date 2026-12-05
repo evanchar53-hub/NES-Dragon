@@ -89,7 +89,13 @@ private object DragonPalette {
 
 data class BundledRom(
     val title: String,
-    val assetPath: String
+    val assetPath: String,
+    val coverAssetPath: String? = null
+)
+
+private data class MapperRowItem(
+    val label: String,
+    val nesButton: Int
 )
 
 private fun createApuAudioTrack(): AudioTrack {
@@ -134,6 +140,25 @@ private fun rememberDrawableBitmap(resName: String): ImageBitmap {
         (decoded ?: Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.rgb(214, 40, 40))
         }).asImageBitmap()
+    }
+}
+
+@Composable
+private fun rememberAssetCoverBitmap(
+    coverAssetPath: String?,
+    fallback: ImageBitmap
+): ImageBitmap {
+    val context = LocalContext.current
+    return remember(coverAssetPath) {
+        if (coverAssetPath == null) {
+            fallback
+        } else {
+            runCatching {
+                context.assets.open(coverAssetPath).use { stream ->
+                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            }.getOrNull() ?: fallback
+        }
     }
 }
 
@@ -339,14 +364,27 @@ private fun IntroVideoScreen(onFinished: () -> Unit) {
 }
 
 private fun loadAssetsRoms(context: Context): List<BundledRom> {
-    val entries = context.assets.list("roms") ?: emptyArray()
-    return entries
+    val romEntries = context.assets.list("roms") ?: emptyArray()
+    val coverEntries = context.assets.list("covers") ?: emptyArray()
+    val coverByBaseName = coverEntries
+        .filter {
+            it.endsWith(".png", ignoreCase = true) ||
+                it.endsWith(".jpg", ignoreCase = true) ||
+                it.endsWith(".jpeg", ignoreCase = true) ||
+                it.endsWith(".webp", ignoreCase = true)
+        }
+        .associateBy { it.substringBeforeLast('.').lowercase() }
+
+    return romEntries
         .filter { it.endsWith(".nes", ignoreCase = true) }
         .sorted()
         .map { fileName ->
+            val baseName = fileName.substringBeforeLast('.')
+            val matchedCover = coverByBaseName[baseName.lowercase()]
             BundledRom(
-                title = fileName.removeSuffix(".nes").replace('_', ' '),
-                assetPath = "roms/$fileName"
+                title = baseName.replace('_', ' '),
+                assetPath = "roms/$fileName",
+                coverAssetPath = matchedCover?.let { "covers/$it" }
             )
         }
 }
@@ -360,6 +398,11 @@ private fun DragonBannerHeader(
     onOpenLunaMapper: () -> Unit
 ) {
     val pixelShape = RoundedCornerShape(2.dp)
+    val previewArt = rememberAssetCoverBitmap(
+        coverAssetPath = focusedRom?.coverAssetPath,
+        fallback = iconBitmap
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -392,10 +435,10 @@ private fun DragonBannerHeader(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Image(
-                bitmap = iconBitmap,
-                contentDescription = "Selected Cartridge Emblem",
+                bitmap = previewArt,
+                contentDescription = "Selected Cartridge Cover",
                 contentScale = ContentScale.Fit,
-                filterQuality = FilterQuality.None,
+                filterQuality = FilterQuality.Low,
                 modifier = Modifier
                     .size(72.dp)
                     .border(
@@ -504,6 +547,11 @@ private fun DragonRomSelectorScreen(
                     val hasSave = remember(rom.title) {
                         SaveStateManager.hasSaveState(context, rom.title, 1)
                     }
+                    val cardArt = rememberAssetCoverBitmap(
+                        coverAssetPath = rom.coverAssetPath,
+                        fallback = dragonIconBitmap
+                    )
+
                     Card(
                         shape = cardShape,
                         colors = CardDefaults.cardColors(
@@ -542,10 +590,10 @@ private fun DragonRomSelectorScreen(
                                     )
                             ) {
                                 Image(
-                                    bitmap = dragonIconBitmap,
-                                    contentDescription = "${rom.title} Cartridge Icon",
+                                    bitmap = cardArt,
+                                    contentDescription = "${rom.title} Cover",
                                     contentScale = ContentScale.Fit,
-                                    filterQuality = FilterQuality.None,
+                                    filterQuality = FilterQuality.Low,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -588,16 +636,18 @@ private fun LunaMapperScreen(
     onClose: () -> Unit
 ) {
     val shape = RoundedCornerShape(2.dp)
-    val buttonRows = listOf(
-        "NES A BUTTON" to NesButtons.A,
-        "NES B BUTTON" to NesButtons.B,
-        "NES START" to NesButtons.START,
-        "NES SELECT" to NesButtons.SELECT,
-        "D-PAD UP" to NesButtons.UP,
-        "D-PAD DOWN" to NesButtons.DOWN,
-        "D-PAD LEFT" to NesButtons.LEFT,
-        "D-PAD RIGHT" to NesButtons.RIGHT
-    )
+    val buttonRows = remember {
+        listOf(
+            MapperRowItem("NES A BUTTON", NesButtons.A),
+            MapperRowItem("NES B BUTTON", NesButtons.B),
+            MapperRowItem("NES START", NesButtons.START),
+            MapperRowItem("NES SELECT", NesButtons.SELECT),
+            MapperRowItem("D-PAD UP", NesButtons.UP),
+            MapperRowItem("D-PAD DOWN", NesButtons.DOWN),
+            MapperRowItem("D-PAD LEFT", NesButtons.LEFT),
+            MapperRowItem("D-PAD RIGHT", NesButtons.RIGHT)
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -623,7 +673,11 @@ private fun LunaMapperScreen(
                     shape = shape,
                     colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelBg)
                 ) {
-                    Text("RESET", color = DragonPalette.TextMain, fontFamily = FontFamily.Monospace)
+                    Text(
+                        text = "RESET",
+                        color = DragonPalette.TextMain,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
                 Button(
                     onClick = onClose,
@@ -658,7 +712,8 @@ private fun LunaMapperScreen(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(buttonRows) { (label, nesBtn) ->
+            items(buttonRows) { rowItem ->
+                val nesBtn = rowItem.nesButton
                 val boundCode = remember(remapVersion, nesBtn) {
                     controllerMapper.getBoundKeyCode(nesBtn)
                 }
@@ -688,13 +743,18 @@ private fun LunaMapperScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = label,
+                            text = rowItem.label,
                             color = DragonPalette.TextMain,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
+                        val keyLabelText = if (isListening) {
+                            "[PRESS LUNA KEY]"
+                        } else {
+                            "[${ControllerMapper.keyCodeLabel(boundCode)}]"
+                        }
                         Text(
-                            text = if (isListening) "[PRESS LUNA KEY]" else "[${ControllerMapper.keyCodeLabel(boundCode)}]",
+                            text = keyLabelText,
                             color = DragonPalette.Gold,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
