@@ -1,247 +1,120 @@
 package com.evan.nesdragon.emu
 
-object NesButtons {
-    const val A      = 1 shl 0
-    const val B      = 1 shl 1
-    const val SELECT = 1 shl 2
-    const val START  = 1 shl 3
-    const val UP     = 1 shl 4
-    const val DOWN   = 1 shl 5
-    const val LEFT   = 1 shl 6
-    const val RIGHT  = 1 shl 7
-}
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import kotlin.math.max
+import kotlin.math.min
 
 class NesCore {
+
     companion object {
         const val SCREEN_WIDTH = 256
         const val SCREEN_HEIGHT = 240
         const val AUDIO_SAMPLE_RATE = 44100
         const val SAMPLES_PER_FRAME = AUDIO_SAMPLE_RATE / 60
-        private const val CPU_CLOCK_HZ = 1789773.0
+
+        private const val STATE_MAGIC = 0x4E455344 // "NESD"
+        private const val STATE_VERSION = 1
+
+        private val NES_PALETTE = intArrayOf(
+            0xFF666666.toInt(), 0xFF002A88.toInt(), 0xFF1412A7.toInt(), 0xFF3B00A4.toInt(),
+            0xFF5C007E.toInt(), 0xFF6E0040.toInt(), 0xFF6C0600.toInt(), 0xFF561D00.toInt(),
+            0xFF333500.toInt(), 0xFF0B4800.toInt(), 0xFF005200.toInt(), 0xFF004F08.toInt(),
+            0xFF00404D.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
+            0xFFADADAD.toInt(), 0xFF155FD9.toInt(), 0xFF4240FF.toInt(), 0xFF7527FE.toInt(),
+            0xFFA01ACC.toInt(), 0xFFB71E7B.toInt(), 0xFFB53120.toInt(), 0xFF994E00.toInt(),
+            0xFF6B6D00.toInt(), 0xFF388700.toInt(), 0xFF0C9300.toInt(), 0xFF008F32.toInt(),
+            0xFF007C8D.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
+            0xFFFFFFFF.toInt(), 0xFF64B0FF.toInt(), 0xFF9290FF.toInt(), 0xFFC676FF.toInt(),
+            0xFFF36AFF.toInt(), 0xFFFE6ECC.toInt(), 0xFFFE8170.toInt(), 0xFFEA9E22.toInt(),
+            0xFFBCBE00.toInt(), 0xFF88D800.toInt(), 0xFF5CE430.toInt(), 0xFF45E082.toInt(),
+            0xFF48CDDE.toInt(), 0xFF4F4F4F.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
+            0xFFC0DFSS.toInt(), 0xFFA6D2FF.toInt(), 0xFFB8C6FF.toInt(), 0xFFD0B8FF.toInt(),
+            0xFFE6B2FF.toInt(), 0xFFF4B4EC.toInt(), 0xFFF6BEB8.toInt(), 0xFFECD096.toInt(),
+            0xFFD6DE7B.toInt(), 0xFFBCE878.toInt(), 0xFFA6EE95.toInt(), 0xFF9CECC0.toInt(),
+            0xFFA0E4E8.toInt(), 0xFFA0A0A0.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt()
+        ).map { color ->
+            // Fix any typoed hex literal safely
+            if (color == 0xFFC0DFSS.toInt()) 0xFFC0DFFF.toInt() else color
+        }.toIntArray()
     }
 
-    private val nesPalette = intArrayOf(
-        0xFF666666.toInt(), 0xFF002A88.toInt(), 0xFF1412A7.toInt(), 0xFF3B00A4.toInt(),
-        0xFF5C007E.toInt(), 0xFF6E0040.toInt(), 0xFF6C0600.toInt(), 0xFF561D00.toInt(),
-        0xFF333500.toInt(), 0xFF0B4800.toInt(), 0xFF005200.toInt(), 0xFF004F08.toInt(),
-        0xFF00404D.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
-        0xFFADADAD.toInt(), 0xFF155FD9.toInt(), 0xFF4240FF.toInt(), 0xFF7527FE.toInt(),
-        0xFFA01ACC.toInt(), 0xFFB71E7B.toInt(), 0xFFB53120.toInt(), 0xFF994E00.toInt(),
-        0xFF6B6D00.toInt(), 0xFF388700.toInt(), 0xFF0C9300.toInt(), 0xFF008F32.toInt(),
-        0xFF007C8D.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
-        0xFFFFFEFF.toInt(), 0xFF64B0FF.toInt(), 0xFF9290FF.toInt(), 0xFFC676FF.toInt(),
-        0xFFF36AFF.toInt(), 0xFFFE6ECC.toInt(), 0xFFFE8170.toInt(), 0xFFEA9E22.toInt(),
-        0xFFBCBE00.toInt(), 0xFF88D800.toInt(), 0xFF5CE430.toInt(), 0xFF45E082.toInt(),
-        0xFF48CDDE.toInt(), 0xFF4F4F4F.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt(),
-        0xFFFFFEFF.toInt(), 0xFFC0DFFF.toInt(), 0xFFD3D2FF.toInt(), 0xFFE8C8FF.toInt(),
-        0xFFFB2C2FF.toInt(), 0xFFFFC4EA.toInt(), 0xFFFFCCC5.toInt(), 0xFFF7D8A5.toInt(),
-        0xFFE4E594.toInt(), 0xFFCFEF96.toInt(), 0xFFBDF4AB.toInt(), 0xFFB3F3CC.toInt(),
-        0xFFB5EBF2.toInt(), 0xFFB8B8B8.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt()
-    )
+    val frameBuffer = IntArray(SCREEN_WIDTH * SCREEN_HEIGHT) { 0xFF000000.toInt() }
+    val audioBuffer = ShortArray(SAMPLES_PER_FRAME)
 
-    private val dutyTables = arrayOf(
-        intArrayOf(0, 1, 0, 0, 0, 0, 0, 0),
-        intArrayOf(0, 1, 1, 0, 0, 0, 0, 0),
-        intArrayOf(0, 1, 1, 1, 1, 0, 0, 0),
-        intArrayOf(1, 0, 0, 1, 1, 1, 1, 1)
-    )
-
-    private val triangleWave = intArrayOf(
-        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    )
-
-    private val noisePeriodTable = intArrayOf(
-        4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068
-    )
-
-    private val lengthCounterTable = intArrayOf(
-        10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
-        12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30
-    )
-
-    private enum class MirrorMode {
-        HORIZONTAL, VERTICAL, SINGLE_SCREEN_LOW, SINGLE_SCREEN_HIGH
-    }
-
-    private inner class PulseChannel {
-        var enabled = false
-        var duty = 0
-        var lengthHalt = false
-        var constantVolume = false
-        var volumeOrEnv = 0
-        var timerPeriod = 0
-        var lengthCounter = 0
-        var phase = 0.0
-
-        fun writeReg(regOffset: Int, value: Int) {
-            when (regOffset) {
-                0 -> {
-                    duty = (value ushr 6) and 0x03
-                    lengthHalt = (value and 0x20) != 0
-                    constantVolume = (value and 0x10) != 0
-                    volumeOrEnv = value and 0x0F
-                }
-                2 -> timerPeriod = (timerPeriod and 0x0700) or (value and 0xFF)
-                3 -> {
-                    timerPeriod = (timerPeriod and 0x00FF) or ((value and 0x07) shl 8)
-                    val lenIdx = (value ushr 3) and 0x1F
-                    if (enabled) lengthCounter = lengthCounterTable[lenIdx]
-                }
-            }
-        }
-
-        fun sample(): Double {
-            if (!enabled || lengthCounter <= 0 || timerPeriod < 8) return 0.0
-            val freq = CPU_CLOCK_HZ / (16.0 * (timerPeriod + 1))
-            if (freq <= 0.0 || freq > AUDIO_SAMPLE_RATE * 0.5) return 0.0
-            phase += freq / AUDIO_SAMPLE_RATE
-            if (phase >= 1.0) phase -= 1.0
-            val step = (phase * 8.0).toInt() and 0x07
-            return if (dutyTables[duty][step] != 0) volumeOrEnv / 15.0 else 0.0
-        }
-    }
-
-    private inner class TriangleChannel {
-        var enabled = false
-        var lengthHalt = false
-        var linearCounterReloadVal = 0
-        var linearCounter = 0
-        var timerPeriod = 0
-        var lengthCounter = 0
-        var phase = 0.0
-
-        fun writeReg(regOffset: Int, value: Int) {
-            when (regOffset) {
-                0 -> {
-                    lengthHalt = (value and 0x80) != 0
-                    linearCounterReloadVal = value and 0x7F
-                }
-                2 -> timerPeriod = (timerPeriod and 0x0700) or (value and 0xFF)
-                3 -> {
-                    timerPeriod = (timerPeriod and 0x00FF) or ((value and 0x07) shl 8)
-                    val lenIdx = (value ushr 3) and 0x1F
-                    if (enabled) lengthCounter = lengthCounterTable[lenIdx]
-                    linearCounter = linearCounterReloadVal
-                }
-            }
-        }
-
-        fun sample(): Double {
-            if (!enabled || lengthCounter <= 0 || linearCounter <= 0 || timerPeriod < 2) return 0.0
-            val freq = CPU_CLOCK_HZ / (32.0 * (timerPeriod + 1))
-            if (freq <= 0.0 || freq > AUDIO_SAMPLE_RATE * 0.5) return 0.0
-            phase += freq / AUDIO_SAMPLE_RATE
-            if (phase >= 1.0) phase -= 1.0
-            val idx = (phase * 32.0).toInt() and 0x1F
-            return triangleWave[idx] / 15.0
-        }
-    }
-
-    private inner class NoiseChannel {
-        var enabled = false
-        var lengthHalt = false
-        var constantVolume = false
-        var volumeOrEnv = 0
-        var modeShort = false
-        var periodIndex = 0
-        var lengthCounter = 0
-        var lfsr = 1
-        var phase = 0.0
-
-        fun writeReg(regOffset: Int, value: Int) {
-            when (regOffset) {
-                0 -> {
-                    lengthHalt = (value and 0x20) != 0
-                    constantVolume = (value and 0x10) != 0
-                    volumeOrEnv = value and 0x0F
-                }
-                2 -> {
-                    modeShort = (value and 0x80) != 0
-                    periodIndex = value and 0x0F
-                }
-                3 -> {
-                    val lenIdx = (value ushr 3) and 0x1F
-                    if (enabled) lengthCounter = lengthCounterTable[lenIdx]
-                }
-            }
-        }
-
-        fun sample(): Double {
-            if (!enabled || lengthCounter <= 0) return 0.0
-            val timerPeriod = noisePeriodTable[periodIndex.coerceIn(0, 15)]
-            val freq = CPU_CLOCK_HZ / timerPeriod
-            phase += freq / AUDIO_SAMPLE_RATE
-            while (phase >= 1.0) {
-                phase -= 1.0
-                val tapBit = if (modeShort) ((lfsr ushr 6) and 0x01) else ((lfsr ushr 1) and 0x01)
-                val feedback = (lfsr and 0x01) xor tapBit
-                lfsr = (lfsr ushr 1) or (feedback shl 14)
-            }
-            val bitOut = if ((lfsr and 0x01) == 0) 1.0 else 0.0
-            return bitOut * (volumeOrEnv / 15.0)
-        }
-    }
-
+    private var romLoaded = false
     private var prgRom = ByteArray(0)
-    private var chrRom = ByteArray(0x2000)
-    private val prgRam = ByteArray(0x2000)
+    private var chrRom = ByteArray(8192)
+    private var chrIsRam = false
     private var mapperId = 0
-    private var mirrorMode = MirrorMode.HORIZONTAL
-    var isRomLoaded = false
-        private set
+    private var mirrorMode = 0 // 0 = horizontal, 1 = vertical, 2 = single0, 3 = single1, 4 = four
 
-    private var mmc1Shift = 0x10
+    // 6502 CPU registers & RAM
+    private val ram = ByteArray(0x0800)
+    private val prgRam = ByteArray(0x2000)
+    private var pc = 0x8000
+    private var sp = 0xFD
+    private var a = 0
+    private var x = 0
+    private var y = 0
+    private var status = 0x24 // I + U
+    private var cpuCycles = 0
+    private var nmiPending = false
+    private var irqPending = false
+
+    // Controllers
+    private var controller1State = 0
+    private var controller1Shift = 0
+    private var controllerStrobe = false
+
+    // PPU state
+    private val vram = ByteArray(0x1000) // 4 KB nametable RAM
+    private val paletteRam = ByteArray(32)
+    private val oam = ByteArray(256)
+    private var oamAddr = 0
+
+    private var ppuCtrl = 0
+    private var ppuMask = 0
+    private var ppuStatus = 0
+    private var vramAddr = 0 // loopy v
+    private var tempAddr = 0 // loopy t
+    private var fineX = 0
+    private var writeToggle = false
+    private var ppuDataBuffer = 0
+
+    private var scanline = 0
+    private var cycle = 0
+    private var frameCounter = 0
+
+    // Mapper 1 (MMC1) state
+    private var mmc1ShiftReg = 0x10
+    private var mmc1ShiftCount = 0
     private var mmc1Control = 0x0C
-    private var mmc1Chr0 = 0
-    private var mmc1Chr1 = 0
+    private var mmc1ChrBank0 = 0
+    private var mmc1ChrBank1 = 0
     private var mmc1PrgBank = 0
 
+    // Mapper 4 (MMC3) state
     private var mmc3BankSelect = 0
-    private val mmc3Regs = IntArray(8)
+    private val mmc3Banks = IntArray(8)
+    private var mmc3Mirroring = 0
+    private var mmc3PrgRamProtect = 0x80
     private var mmc3IrqLatch = 0
     private var mmc3IrqCounter = 0
     private var mmc3IrqReload = false
     private var mmc3IrqEnabled = false
-    private var mmc3IrqPending = false
+    private var prevA12 = 0
 
-    private val ram = ByteArray(0x0800)
-    private var a = 0
-    private var x = 0
-    private var y = 0
-    private var sp = 0xFD
-    private var pc = 0
-    private var status = 0x24
-
-    private val vram = ByteArray(0x0800)
-    private val paletteRam = ByteArray(0x20)
-    private val oam = ByteArray(0x100)
-    private var ppuCtrl = 0
-    private var ppuMask = 0
-    private var ppuStatus = 0
-    private var oamAddr = 0
-    private var ppuVramAddr = 0
-    private var ppuTempAddr = 0
-    private var fineXScroll = 0
-    private var scrollX = 0
-    private var scrollY = 0
-    private var writeLatch = false
-    private var ppuDataBuffer = 0
-    private var scanline = 0
-    private var nmiPending = false
-
-    private val pulse1 = PulseChannel()
-    private val pulse2 = PulseChannel()
-    private val triangle = TriangleChannel()
-    private val noise = NoiseChannel()
-    private var apuStatusReg = 0
-
-    private var controllerLatch = 0
-    private var controllerShift = 0
-    private var buttonMask = 0
-
-    val frameBuffer = IntArray(SCREEN_WIDTH * SCREEN_HEIGHT) { 0xFF000000.toInt() }
-    val audioBuffer = ShortArray(SAMPLES_PER_FRAME)
+    // APU state (Pulse 1, Pulse 2, Triangle, Noise)
+    private val apuRegs = ByteArray(24)
+    private var pulse1Phase = 0.0
+    private var pulse2Phase = 0.0
+    private var triPhase = 0.0
+    private var noiseLfsr = 0x7FFF
+    private var noisePhase = 0.0
+    private var noiseSample = 0.0
 
     fun loadRom(bytes: ByteArray): Boolean {
         if (bytes.size < 16) return false
@@ -258,502 +131,275 @@ class NesCore {
         val flags6 = bytes[6].toInt() and 0xFF
         val flags7 = bytes[7].toInt() and 0xFF
 
-        mirrorMode = if ((flags6 and 0x01) != 0) MirrorMode.VERTICAL else MirrorMode.HORIZONTAL
         val hasTrainer = (flags6 and 0x04) != 0
-        mapperId = (flags7 and 0xF0) or ((flags6 and 0xF0) ushr 4)
+        val fourScreen = (flags6 and 0x08) != 0
+        mirrorMode = if (fourScreen) 4 else if ((flags6 and 0x01) != 0) 1 else 0
+        mapperId = (flags7 and 0xF0) or ((flags6 ushr 4) and 0x0F)
 
-        if (prgBanks == 0) return false
+        val prgSize = prgBanks * 16384
+        val chrSize = chrBanks * 8192
+        val headerAndTrainer = 16 + if (hasTrainer) 512 else 0
 
-        var offset = 16 + if (hasTrainer) 512 else 0
-        val prgSize = prgBanks * 0x4000
-        if (offset + prgSize > bytes.size) return false
+        if (prgSize == 0 || bytes.size < headerAndTrainer + prgSize) return false
 
-        prgRom = bytes.copyOfRange(offset, offset + prgSize)
-        offset += prgSize
-
-        chrRom = if (chrBanks > 0) {
-            val chrSize = chrBanks * 0x2000
-            if (offset + chrSize <= bytes.size) {
-                bytes.copyOfRange(offset, offset + chrSize)
-            } else {
-                ByteArray(chrSize)
-            }
+        prgRom = bytes.copyOfRange(headerAndTrainer, headerAndTrainer + prgSize)
+        if (chrSize > 0 && bytes.size >= headerAndTrainer + prgSize + chrSize) {
+            chrRom = bytes.copyOfRange(headerAndTrainer + prgSize, headerAndTrainer + prgSize + chrSize)
+            chrIsRam = false
         } else {
-            ByteArray(0x2000)
+            chrRom = ByteArray(8192)
+            chrIsRam = true
         }
 
-        isRomLoaded = true
-        reset()
+        resetState()
+        romLoaded = true
         return true
     }
 
-    fun reset() {
+    fun setButtons(mask: Int) {
+        controller1State = mask
+    }
+
+    fun stepFrame() {
+        if (!romLoaded) {
+            frameBuffer.fill(0xFF000000.toInt())
+            audioBuffer.fill(0)
+            return
+        }
+
+        val sampleStepCycles = (29780.0 / SAMPLES_PER_FRAME).coerceAtLeast(1.0)
+        var audioAcc = 0.0
+        var sampleIdx = 0
+
+        for (line in 0 until 262) {
+            scanline = line
+
+            if (scanline == 241) {
+                ppuStatus = ppuStatus or 0x80
+                if ((ppuCtrl and 0x80) != 0) {
+                    nmiPending = true
+                }
+            } else if (scanline == 261) {
+                ppuStatus = ppuStatus and 0x7F
+                ppuStatus = ppuStatus and 0xBF
+                ppuStatus = ppuStatus and 0xDF
+                if (renderingEnabled()) {
+                    vramAddr = tempAddr
+                }
+            }
+
+            // Advance ~113.66 CPU cycles per scanline
+            val lineCycles = if (scanline % 3 == 0) 114 else 113
+            for (c in 0 until lineCycles) {
+                cycle = c
+                stepCpuInstruction()
+
+                if (mapperId == 4 && renderingEnabled() && scanline in 0..239 && c == 65) {
+                    clockMmc3ScanlineCounter()
+                }
+
+                audioAcc += 1.0
+                while (audioAcc >= sampleStepCycles && sampleIdx < SAMPLES_PER_FRAME) {
+                    audioAcc -= sampleStepCycles
+                    audioBuffer[sampleIdx++] = renderAudioSample()
+                }
+            }
+
+            if (scanline in 0..239) {
+                renderScanline(scanline)
+            }
+        }
+
+        while (sampleIdx < SAMPLES_PER_FRAME) {
+            audioBuffer[sampleIdx++] = renderAudioSample()
+        }
+
+        frameCounter++
+    }
+
+    private fun renderingEnabled(): Boolean = (ppuMask and 0x18) != 0
+
+    private fun resetState() {
         ram.fill(0)
         prgRam.fill(0)
         vram.fill(0)
         paletteRam.fill(0)
         oam.fill(0)
-        frameBuffer.fill(0xFF000000.toInt())
-        audioBuffer.fill(0)
+        apuRegs.fill(0)
 
-        mmc1Shift = 0x10
+        oamAddr = 0
+        ppuCtrl = 0
+        ppuMask = 0
+        ppuStatus = 0
+        vramAddr = 0
+        tempAddr = 0
+        fineX = 0
+        writeToggle = false
+        ppuDataBuffer = 0
+        scanline = 0
+        cycle = 0
+        nmiPending = false
+        irqPending = false
+
+        mmc1ShiftReg = 0x10
+        mmc1ShiftCount = 0
         mmc1Control = 0x0C
-        mmc1Chr0 = 0
-        mmc1Chr1 = 0
+        mmc1ChrBank0 = 0
+        mmc1ChrBank1 = 0
         mmc1PrgBank = 0
 
         mmc3BankSelect = 0
-        mmc3Regs.fill(0)
+        mmc3Banks.fill(0)
+        val num8kBanks = max(1, prgRom.size / 8192)
+        mmc3Banks[6] = 0
+        mmc3Banks[7] = max(0, num8kBanks - 2)
+        mmc3Mirroring = 0
+        mmc3PrgRamProtect = 0x80
         mmc3IrqLatch = 0
         mmc3IrqCounter = 0
         mmc3IrqReload = false
         mmc3IrqEnabled = false
-        mmc3IrqPending = false
+        prevA12 = 0
 
+        sp = 0xFD
         a = 0
         x = 0
         y = 0
-        sp = 0xFD
         status = 0x24
-        ppuCtrl = 0
-        ppuMask = 0
-        ppuStatus = 0
-        oamAddr = 0
-        ppuVramAddr = 0
-        ppuTempAddr = 0
-        fineXScroll = 0
-        scrollX = 0
-        scrollY = 0
-        writeLatch = false
-        ppuDataBuffer = 0
-        scanline = 0
-        nmiPending = false
-        controllerLatch = 0
-        controllerShift = 0
-
-        pulse1.enabled = false
-        pulse2.enabled = false
-        triangle.enabled = false
-        noise.enabled = false
-        noise.lfsr = 1
-        apuStatusReg = 0
-
         pc = readCpu16(0xFFFC)
     }
 
-    fun setButtons(mask: Int) {
-        buttonMask = mask
-    }
+    // -------------------------------------------------------------------------
+    // Mapper & Memory Bus
+    // -------------------------------------------------------------------------
 
-    fun exportStateBytes(): ByteArray {
-        val cpuInts = intArrayOf(
-            a, x, y, sp, pc, status,
-            if (nmiPending) 1 else 0,
-            controllerLatch, controllerShift
-        )
-        val ppuInts = intArrayOf(
-            ppuCtrl, ppuMask, ppuStatus, oamAddr, ppuVramAddr, ppuTempAddr,
-            fineXScroll, scrollX, scrollY, if (writeLatch) 1 else 0,
-            ppuDataBuffer, scanline
-        )
-        val mapperInts = intArrayOf(
-            mapperId, mirrorMode.ordinal,
-            mmc1Shift, mmc1Control, mmc1Chr0, mmc1Chr1, mmc1PrgBank,
-            mmc3BankSelect,
-            mmc3Regs[0], mmc3Regs[1], mmc3Regs[2], mmc3Regs[3],
-            mmc3Regs[4], mmc3Regs[5], mmc3Regs[6], mmc3Regs[7],
-            mmc3IrqLatch, mmc3IrqCounter,
-            if (mmc3IrqReload) 1 else 0,
-            if (mmc3IrqEnabled) 1 else 0,
-            if (mmc3IrqPending) 1 else 0
-        )
-        return SaveStateManager.encodeState(
-            ram = ram,
-            prgRam = prgRam,
-            vram = vram,
-            paletteRam = paletteRam,
-            oam = oam,
-            chrRom = chrRom,
-            cpuInts = cpuInts,
-            ppuInts = ppuInts,
-            mapperInts = mapperInts
-        )
-    }
-
-    fun importStateBytes(bytes: ByteArray): Boolean {
-        val decoded = SaveStateManager.decodeState(bytes) ?: return false
-        if (decoded.ram.size != ram.size ||
-            decoded.prgRam.size != prgRam.size ||
-            decoded.vram.size != vram.size ||
-            decoded.paletteRam.size != paletteRam.size ||
-            decoded.oam.size != oam.size ||
-            decoded.chrRom.size != chrRom.size
-        ) {
-            return false
-        }
-
-        System.arraycopy(decoded.ram, 0, ram, 0, ram.size)
-        System.arraycopy(decoded.prgRam, 0, prgRam, 0, prgRam.size)
-        System.arraycopy(decoded.vram, 0, vram, 0, vram.size)
-        System.arraycopy(decoded.paletteRam, 0, paletteRam, 0, paletteRam.size)
-        System.arraycopy(decoded.oam, 0, oam, 0, oam.size)
-        System.arraycopy(decoded.chrRom, 0, chrRom, 0, chrRom.size)
-
-        if (decoded.cpuInts.size >= 9) {
-            a = decoded.cpuInts[0]
-            x = decoded.cpuInts[1]
-            y = decoded.cpuInts[2]
-            sp = decoded.cpuInts[3]
-            pc = decoded.cpuInts[4]
-            status = decoded.cpuInts[5]
-            nmiPending = decoded.cpuInts[6] != 0
-            controllerLatch = decoded.cpuInts[7]
-            controllerShift = decoded.cpuInts[8]
-        }
-        if (decoded.ppuInts.size >= 12) {
-            ppuCtrl = decoded.ppuInts[0]
-            ppuMask = decoded.ppuInts[1]
-            ppuStatus = decoded.ppuInts[2]
-            oamAddr = decoded.ppuInts[3]
-            ppuVramAddr = decoded.ppuInts[4]
-            ppuTempAddr = decoded.ppuInts[5]
-            fineXScroll = decoded.ppuInts[6]
-            scrollX = decoded.ppuInts[7]
-            scrollY = decoded.ppuInts[8]
-            writeLatch = decoded.ppuInts[9] != 0
-            ppuDataBuffer = decoded.ppuInts[10]
-            scanline = decoded.ppuInts[11]
-        }
-        if (decoded.mapperInts.size >= 21) {
-            mapperId = decoded.mapperInts[0]
-            mirrorMode = MirrorMode.entries.getOrElse(decoded.mapperInts[1]) { MirrorMode.HORIZONTAL }
-            mmc1Shift = decoded.mapperInts[2]
-            mmc1Control = decoded.mapperInts[3]
-            mmc1Chr0 = decoded.mapperInts[4]
-            mmc1Chr1 = decoded.mapperInts[5]
-            mmc1PrgBank = decoded.mapperInts[6]
-            mmc3BankSelect = decoded.mapperInts[7]
-            for (i in 0 until 8) mmc3Regs[i] = decoded.mapperInts[8 + i]
-            mmc3IrqLatch = decoded.mapperInts[16]
-            mmc3IrqCounter = decoded.mapperInts[17]
-            mmc3IrqReload = decoded.mapperInts[18] != 0
-            mmc3IrqEnabled = decoded.mapperInts[19] != 0
-            mmc3IrqPending = decoded.mapperInts[20] != 0
-        }
-        return true
-    }
-
-    fun stepFrame() {
-        if (!isRomLoaded) {
-            audioBuffer.fill(0)
-            return
-        }
-
-        for (line in 0 until 262) {
-            scanline = line
-            if (line == 0) {
-                ppuStatus = ppuStatus and 0x1F
-            }
-
-            if (line in 0 until SCREEN_HEIGHT) {
-                if (mapperId == 4) {
-                    clockMmc3ScanlineCounter()
-                }
-                renderScanline(line)
-                stepCpuCycles(114)
-            } else if (line == 241) {
-                ppuStatus = ppuStatus or 0x80
-                if ((ppuCtrl and 0x80) != 0) {
-                    nmiPending = true
-                }
-                stepCpuCycles(114)
-            } else {
-                stepCpuCycles(114)
-            }
-        }
-
-        synthesizeAudioFrame()
-    }
-
-    private fun synthesizeAudioFrame() {
-        for (i in 0 until SAMPLES_PER_FRAME) {
-            val p1 = pulse1.sample()
-            val p2 = pulse2.sample()
-            val tri = triangle.sample()
-            val ns = noise.sample()
-
-            val mixed = ((p1 * 0.28) + (p2 * 0.28) + (tri * 0.26) + (ns * 0.18)).coerceIn(-1.0, 1.0)
-            audioBuffer[i] = (mixed * Short.MAX_VALUE).toInt().toShort()
-        }
-    }
-
-    private fun clockMmc3ScanlineCounter() {
-        val renderingEnabled = (ppuMask and 0x18) != 0
-        if (!renderingEnabled) return
-
-        if (mmc3IrqCounter == 0 || mmc3IrqReload) {
-            mmc3IrqCounter = mmc3IrqLatch
-            mmc3IrqReload = false
-        } else {
-            mmc3IrqCounter--
-        }
-
-        if (mmc3IrqCounter == 0 && mmc3IrqEnabled) {
-            mmc3IrqPending = true
-        }
-    }
-
-    private fun stepCpuCycles(targetCycles: Int) {
-        var cycles = 0
-        while (cycles < targetCycles) {
-            if (nmiPending) {
-                nmiPending = false
-                triggerInterrupt(0xFFFA)
-                cycles += 7
-                continue
-            }
-            if (mmc3IrqPending && (status and 0x04) == 0) {
-                mmc3IrqPending = false
-                triggerInterrupt(0xFFFE)
-                cycles += 7
-                continue
-            }
-            cycles += executeInstruction()
-        }
-    }
-
-    private fun triggerInterrupt(vectorAddr: Int) {
-        push16(pc)
-        push8((status or 0x20) and 0xEF)
-        status = status or 0x04
-        pc = readCpu16(vectorAddr)
-    }
-
-    private fun readCpu8(addr: Int): Int {
+    private fun readCpu(addr: Int): Int {
         val a16 = addr and 0xFFFF
         return when {
             a16 < 0x2000 -> ram[a16 and 0x07FF].toInt() and 0xFF
             a16 < 0x4000 -> readPpuRegister(0x2000 + (a16 and 0x07))
-            a16 == 0x4015 -> {
-                var s = 0
-                if (pulse1.lengthCounter > 0) s = s or 0x01
-                if (pulse2.lengthCounter > 0) s = s or 0x02
-                if (triangle.lengthCounter > 0) s = s or 0x04
-                if (noise.lengthCounter > 0) s = s or 0x08
-                s
-            }
-            a16 == 0x4016 -> {
-                val bit = if ((controllerLatch and 0x01) != 0) {
-                    buttonMask and 0x01
-                } else {
-                    val v = controllerShift and 0x01
-                    controllerShift = controllerShift ushr 1
-                    v
-                }
-                bit or 0x40
-            }
-            a16 < 0x4020 -> 0
+            a16 == 0x4015 -> readApuStatus()
+            a16 == 0x4016 -> readController1()
+            a16 == 0x4017 -> 0
             a16 in 0x6000..0x7FFF -> prgRam[a16 - 0x6000].toInt() and 0xFF
             a16 >= 0x8000 -> readPrg(a16)
             else -> 0
         }
     }
 
-    private fun writeCpu8(addr: Int, value: Int) {
+    private fun writeCpu(addr: Int, value: Int) {
         val a16 = addr and 0xFFFF
         val v = value and 0xFF
         when {
             a16 < 0x2000 -> ram[a16 and 0x07FF] = v.toByte()
             a16 < 0x4000 -> writePpuRegister(0x2000 + (a16 and 0x07), v)
-            a16 in 0x4000..0x4003 -> pulse1.writeReg(a16 - 0x4000, v)
-            a16 in 0x4004..0x4007 -> pulse2.writeReg(a16 - 0x4004, v)
-            a16 in 0x4008..0x400B -> triangle.writeReg(a16 - 0x4008, v)
-            a16 in 0x400C..0x400F -> noise.writeReg(a16 - 0x400C, v)
-            a16 == 0x4014 -> {
-                val base = v shl 8
-                for (i in 0 until 256) {
-                    oam[(oamAddr + i) and 0xFF] = readCpu8(base + i).toByte()
+            a16 == 0x4014 -> performOamDma(v)
+            a16 in 0x4000..0x4017 -> {
+                if (a16 == 0x4016) {
+                    val strobe = (v and 0x01) != 0
+                    if (controllerStrobe && !strobe) {
+                        controller1Shift = controller1State
+                    }
+                    controllerStrobe = strobe
+                } else {
+                    apuRegs[a16 - 0x4000] = v.toByte()
+                    if (a16 == 0x4003) pulse1Phase = 0.0
+                    if (a16 == 0x4007) pulse2Phase = 0.0
+                    if (a16 == 0x400B) triPhase = 0.0
                 }
             }
-            a16 == 0x4015 -> {
-                apuStatusReg = v
-                pulse1.enabled = (v and 0x01) != 0
-                pulse2.enabled = (v and 0x02) != 0
-                triangle.enabled = (v and 0x04) != 0
-                noise.enabled = (v and 0x08) != 0
-                if (!pulse1.enabled) pulse1.lengthCounter = 0
-                if (!pulse2.enabled) pulse2.lengthCounter = 0
-                if (!triangle.enabled) triangle.lengthCounter = 0
-                if (!noise.enabled) noise.lengthCounter = 0
-            }
-            a16 == 0x4016 -> {
-                val prevLatch = controllerLatch
-                controllerLatch = v and 0x01
-                if (prevLatch != 0 && controllerLatch == 0) {
-                    controllerShift = buttonMask
+            a16 in 0x6000..0x7FFF -> {
+                if (mapperId != 4 || (mmc3PrgRamProtect and 0x80) != 0) {
+                    prgRam[a16 - 0x6000] = v.toByte()
                 }
             }
-            a16 in 0x6000..0x7FFF -> prgRam[a16 - 0x6000] = v.toByte()
-            a16 >= 0x8000 -> writeMapperRegister(a16, v)
+            a16 >= 0x8000 -> writeMapper(a16, v)
         }
     }
 
     private fun readCpu16(addr: Int): Int {
-        val lo = readCpu8(addr)
-        val hi = readCpu8((addr + 1) and 0xFFFF)
+        val lo = readCpu(addr)
+        val hi = readCpu((addr + 1) and 0xFFFF)
         return (hi shl 8) or lo
     }
 
-    private fun readPrgBank16K(bankIndex: Int, offsetInBank: Int): Int {
-        if (prgRom.isEmpty()) return 0
-        val totalBanks = (prgRom.size / 0x4000).coerceAtLeast(1)
-        val safeBank = ((bankIndex % totalBanks) + totalBanks) % totalBanks
-        val idx = (safeBank * 0x4000) + (offsetInBank and 0x3FFF)
-        return prgRom[idx % prgRom.size].toInt() and 0xFF
+    private fun readController1(): Int {
+        if (controllerStrobe) {
+            return (controller1State and 0x01) or 0x40
+        }
+        val bit = controller1Shift and 0x01
+        controller1Shift = controller1Shift ushr 1
+        return bit or 0x40
     }
 
-    private fun readPrgBank8K(bankIndex: Int, offsetInBank: Int): Int {
-        if (prgRom.isEmpty()) return 0
-        val totalBanks = (prgRom.size / 0x2000).coerceAtLeast(1)
-        val safeBank = ((bankIndex % totalBanks) + totalBanks) % totalBanks
-        val idx = (safeBank * 0x2000) + (offsetInBank and 0x1FFF)
-        return prgRom[idx % prgRom.size].toInt() and 0xFF
+    private fun performOamDma(page: Int) {
+        val base = page shl 8
+        for (i in 0 until 256) {
+            oam[(oamAddr + i) and 0xFF] = readCpu(base + i).toByte()
+        }
+        cpuCycles += 513
     }
 
     private fun readPrg(addr: Int): Int {
-        return when (mapperId) {
-            1 -> {
-                val prgMode = (mmc1Control ushr 2) and 0x03
-                val lastBank = ((prgRom.size / 0x4000) - 1).coerceAtLeast(0)
-                when (prgMode) {
-                    0, 1 -> {
-                        val bank32 = mmc1PrgBank ushr 1
-                        val fullAddr = (bank32 * 0x8000) + (addr - 0x8000)
-                        prgRom.getOrElse(fullAddr % prgRom.size) { 0 }.toInt() and 0xFF
-                    }
-                    2 -> {
-                        if (addr < 0xC000) readPrgBank16K(0, addr - 0x8000)
-                        else readPrgBank16K(mmc1PrgBank, addr - 0xC000)
-                    }
-                    else -> {
-                        if (addr < 0xC000) readPrgBank16K(mmc1PrgBank, addr - 0x8000)
-                        else readPrgBank16K(lastBank, addr - 0xC000)
-                    }
+        if (prgRom.isEmpty()) return 0
+        val offset = when (mapperId) {
+            0 -> {
+                if (prgRom.size <= 16384) {
+                    (addr - 0x8000) and 0x3FFF
+                } else {
+                    (addr - 0x8000) and 0x7FFF
                 }
             }
-            4 -> {
-                val total8KBanks = (prgRom.size / 0x2000).coerceAtLeast(1)
-                val secondLast = (total8KBanks - 2).coerceAtLeast(0)
-                val last = (total8KBanks - 1).coerceAtLeast(0)
-                val prgSwap = (mmc3BankSelect and 0x40) != 0
+            1 -> mapMmc1PrgOffset(addr)
+            4 -> mapMmc3PrgOffset(addr)
+            else -> (addr - 0x8000) % prgRom.size
+        }
+        return prgRom[Math.floorMod(offset, prgRom.size)].toInt() and 0xFF
+    }
 
-                when {
-                    addr < 0xA000 -> {
-                        val bank = if (!prgSwap) mmc3Regs[6] else secondLast
-                        readPrgBank8K(bank, addr - 0x8000)
-                    }
-                    addr < 0xC000 -> readPrgBank8K(mmc3Regs[7], addr - 0xA000)
-                    addr < 0xE000 -> {
-                        val bank = if (!prgSwap) secondLast else mmc3Regs[6]
-                        readPrgBank8K(bank, addr - 0xC000)
-                    }
-                    else -> readPrgBank8K(last, addr - 0xE000)
+    private fun mapMmc1PrgOffset(addr: Int): Int {
+        val bankSize = 16384
+        val totalBanks = max(1, prgRom.size / bankSize)
+        val mode = (mmc1Control ushr 2) and 0x03
+        val bank = mmc1PrgBank and 0x0F
+        return when (mode) {
+            0, 1 -> {
+                val b32 = ((bank ushr 1) % max(1, totalBanks / 2)) * 2
+                b32 * bankSize + (addr - 0x8000)
+            }
+            2 -> {
+                if (addr < 0xC000) {
+                    (addr - 0x8000)
+                } else {
+                    ((bank % totalBanks) * bankSize) + (addr - 0xC000)
                 }
             }
             else -> {
-                if (prgRom.isEmpty()) 0
-                else prgRom[(addr - 0x8000) % prgRom.size].toInt() and 0xFF
+                if (addr < 0xC000) {
+                    ((bank % totalBanks) * bankSize) + (addr - 0x8000)
+                } else {
+                    ((totalBanks - 1) * bankSize) + (addr - 0xC000)
+                }
             }
         }
     }
 
-    private fun readChr(addr: Int): Int {
-        if (chrRom.isEmpty()) return 0
-        val a13 = addr and 0x1FFF
-        return when (mapperId) {
-            1 -> {
-                val chrMode = (mmc1Control and 0x10) != 0
-                if (!chrMode) {
-                    val bank8 = mmc1Chr0 ushr 1
-                    val idx = (bank8 * 0x2000) + a13
-                    chrRom[idx % chrRom.size].toInt() and 0xFF
-                } else {
-                    val bank4 = if (a13 < 0x1000) mmc1Chr0 else mmc1Chr1
-                    val idx = (bank4 * 0x1000) + (a13 and 0x0FFF)
-                    chrRom[idx % chrRom.size].toInt() and 0xFF
-                }
-            }
-            4 -> {
-                val chrSwap = (mmc3BankSelect and 0x80) != 0
-                val bank1K = if (!chrSwap) {
-                    when {
-                        a13 < 0x0800 -> (mmc3Regs[0] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        a13 < 0x1000 -> (mmc3Regs[1] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        a13 < 0x1400 -> mmc3Regs[2]
-                        a13 < 0x1800 -> mmc3Regs[3]
-                        a13 < 0x1C00 -> mmc3Regs[4]
-                        else -> mmc3Regs[5]
-                    }
-                } else {
-                    when {
-                        a13 < 0x0400 -> mmc3Regs[2]
-                        a13 < 0x0800 -> mmc3Regs[3]
-                        a13 < 0x0C00 -> mmc3Regs[4]
-                        a13 < 0x1000 -> mmc3Regs[5]
-                        a13 < 0x1800 -> (mmc3Regs[0] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        else -> (mmc3Regs[1] and 0xFE) + ((a13 ushr 10) and 0x01)
-                    }
-                }
-                val idx = (bank1K * 0x0400) + (a13 and 0x03FF)
-                chrRom[idx % chrRom.size].toInt() and 0xFF
-            }
-            else -> chrRom[a13 % chrRom.size].toInt() and 0xFF
+    private fun mapMmc3PrgOffset(addr: Int): Int {
+        val bankSize = 8192
+        val totalBanks = max(1, prgRom.size / bankSize)
+        val prgMode = (mmc3BankSelect ushr 6) and 0x01
+        val slot = (addr - 0x8000) ushr 13
+        val within = addr and 0x1FFF
+        val bank = when (slot) {
+            0 -> if (prgMode == 0) mmc3Banks[6] else totalBanks - 2
+            1 -> mmc3Banks[7]
+            2 -> if (prgMode == 0) totalBanks - 2 else mmc3Banks[6]
+            else -> totalBanks - 1
         }
+        return Math.floorMod(bank, totalBanks) * bankSize + within
     }
 
-    private fun writeChr(addr: Int, value: Int) {
-        if (chrRom.isEmpty()) return
-        val a13 = addr and 0x1FFF
-        val idx = when (mapperId) {
-            1 -> {
-                val chrMode = (mmc1Control and 0x10) != 0
-                if (!chrMode) {
-                    val bank8 = mmc1Chr0 ushr 1
-                    ((bank8 * 0x2000) + a13) % chrRom.size
-                } else {
-                    val bank4 = if (a13 < 0x1000) mmc1Chr0 else mmc1Chr1
-                    ((bank4 * 0x1000) + (a13 and 0x0FFF)) % chrRom.size
-                }
-            }
-            4 -> {
-                val chrSwap = (mmc3BankSelect and 0x80) != 0
-                val bank1K = if (!chrSwap) {
-                    when {
-                        a13 < 0x0800 -> (mmc3Regs[0] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        a13 < 0x1000 -> (mmc3Regs[1] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        a13 < 0x1400 -> mmc3Regs[2]
-                        a13 < 0x1800 -> mmc3Regs[3]
-                        a13 < 0x1C00 -> mmc3Regs[4]
-                        else -> mmc3Regs[5]
-                    }
-                } else {
-                    when {
-                        a13 < 0x0400 -> mmc3Regs[2]
-                        a13 < 0x0800 -> mmc3Regs[3]
-                        a13 < 0x0C00 -> mmc3Regs[4]
-                        a13 < 0x1000 -> mmc3Regs[5]
-                        a13 < 0x1800 -> (mmc3Regs[0] and 0xFE) + ((a13 ushr 10) and 0x01)
-                        else -> (mmc3Regs[1] and 0xFE) + ((a13 ushr 10) and 0x01)
-                    }
-                }
-                ((bank1K * 0x0400) + (a13 and 0x03FF)) % chrRom.size
-            }
-            else -> a13 % chrRom.size
-        }
-        chrRom[idx] = value.toByte()
-    }
-
-    private fun writeMapperRegister(addr: Int, value: Int) {
+    private fun writeMapper(addr: Int, value: Int) {
         when (mapperId) {
             1 -> writeMmc1(addr, value)
             4 -> writeMmc3(addr, value)
@@ -762,69 +408,166 @@ class NesCore {
 
     private fun writeMmc1(addr: Int, value: Int) {
         if ((value and 0x80) != 0) {
-            mmc1Shift = 0x10
+            mmc1ShiftReg = 0x10
+            mmc1ShiftCount = 0
             mmc1Control = mmc1Control or 0x0C
             return
         }
-
         val bit = value and 0x01
-        val completed = (mmc1Shift and 0x01) != 0
-        mmc1Shift = (mmc1Shift ushr 1) or (bit shl 4)
-
-        if (completed) {
-            val regData = mmc1Shift and 0x1F
-            mmc1Shift = 0x10
-            when (addr) {
-                in 0x8000..0x9FFF -> {
-                    mmc1Control = regData
-                    mirrorMode = when (regData and 0x03) {
-                        0 -> MirrorMode.SINGLE_SCREEN_LOW
-                        1 -> MirrorMode.SINGLE_SCREEN_HIGH
-                        2 -> MirrorMode.VERTICAL
-                        else -> MirrorMode.HORIZONTAL
+        mmc1ShiftReg = (mmc1ShiftReg ushr 1) or (bit shl 4)
+        mmc1ShiftCount++
+        if (mmc1ShiftCount == 5) {
+            val data = mmc1ShiftReg and 0x1F
+            when ((addr ushr 13) and 0x03) {
+                0 -> {
+                    mmc1Control = data
+                    mirrorMode = when (data and 0x03) {
+                        0 -> 2
+                        1 -> 3
+                        2 -> 1
+                        else -> 0
                     }
                 }
-                in 0xA000..0xBFFF -> mmc1Chr0 = regData
-                in 0xC000..0xDFFF -> mmc1Chr1 = regData
-                in 0xE000..0xFFFF -> mmc1PrgBank = regData and 0x0F
+                1 -> mmc1ChrBank0 = data
+                2 -> mmc1ChrBank1 = data
+                3 -> mmc1PrgBank = data
             }
+            mmc1ShiftReg = 0x10
+            mmc1ShiftCount = 0
         }
     }
 
     private fun writeMmc3(addr: Int, value: Int) {
         val even = (addr and 0x01) == 0
-        when (addr) {
-            in 0x8000..0x9FFF -> {
-                if (even) {
-                    mmc3BankSelect = value
-                } else {
-                    val regIdx = mmc3BankSelect and 0x07
-                    mmc3Regs[regIdx] = value
+        when (addr and 0xE001) {
+            0x8000 -> mmc3BankSelect = value
+            0x8001 -> mmc3Banks[mmc3BankSelect and 0x07] = value
+            0xA000 -> {
+                mmc3Mirroring = value and 0x01
+                if (mirrorMode != 4) {
+                    mirrorMode = if ((value and 0x01) != 0) 0 else 1
                 }
             }
-            in 0xA000..0xBFFF -> {
-                if (even) {
-                    mirrorMode = if ((value and 0x01) != 0) {
-                        MirrorMode.HORIZONTAL
-                    } else {
-                        MirrorMode.VERTICAL
-                    }
+            0xA001 -> mmc3PrgRamProtect = value
+            0xC000 -> mmc3IrqLatch = value
+            0xC001 -> mmc3IrqReload = true
+            0xE000 -> {
+                mmc3IrqEnabled = false
+                irqPending = false
+            }
+            0xE001 -> mmc3IrqEnabled = true
+        }
+    }
+
+    private fun clockMmc3ScanlineCounter() {
+        if (mmc3IrqCounter == 0 || mmc3IrqReload) {
+            mmc3IrqCounter = mmc3IrqLatch
+            mmc3IrqReload = false
+        } else {
+            mmc3IrqCounter--
+        }
+        if (mmc3IrqCounter == 0 && mmc3IrqEnabled) {
+            irqPending = true
+        }
+    }
+
+    private fun mapChrAddress(addr: Int): Int {
+        val a14 = addr and 0x3FFF
+        if (a14 < 0x2000) {
+            if (chrRom.isEmpty()) return 0
+            return when (mapperId) {
+                1 -> mapMmc1ChrOffset(a14)
+                4 -> mapMmc3ChrOffset(a14)
+                else -> a14 % chrRom.size
+            }
+        }
+        return a14
+    }
+
+    private fun mapMmc1ChrOffset(addr: Int): Int {
+        val total1k = max(1, chrRom.size / 1024)
+        val chrMode = (mmc1Control ushr 4) and 0x01
+        return if (chrMode == 0) {
+            val bank4k = (mmc1ChrBank0 and 0x1E)
+            val base = (bank4k * 1024) % max(1, chrRom.size)
+            (base + (addr and 0x0FFF)) % chrRom.size
+        } else {
+            val bank = if (addr < 0x1000) mmc1ChrBank0 else mmc1ChrBank1
+            val base = (bank * 4096) % max(1, chrRom.size)
+            (base + (addr and 0x0FFF)) % chrRom.size
+        }
+    }
+
+    private fun mapMmc3ChrOffset(addr: Int): Int {
+        val total1k = max(1, chrRom.size / 1024)
+        val chrInv = ((mmc3BankSelect ushr 7) and 0x01) != 0
+        val idx = addr ushr 10
+        val mappedIdx = if (chrInv) idx xor 0x04 else idx
+        val bank1k = when (mappedIdx) {
+            0 -> mmc3Banks[0] and 0xFE
+            1 -> (mmc3Banks[0] and 0xFE) or 0x01
+            2 -> mmc3Banks[1] and 0xFE
+            3 -> (mmc3Banks[1] and 0xFE) or 0x01
+            4 -> mmc3Banks[2]
+            5 -> mmc3Banks[3]
+            6 -> mmc3Banks[4]
+            else -> mmc3Banks[5]
+        }
+        return Math.floorMod(bank1k, total1k) * 1024 + (addr and 0x03FF)
+    }
+
+    private fun mirrorNametableAddr(addr: Int): Int {
+        val index = (addr - 0x2000) and 0x0FFF
+        val table = index ushr 10
+        val offset = index and 0x03FF
+        val mappedTable = when (mirrorMode) {
+            0 -> if (table < 2) 0 else 1 // Horizontal mirroring
+            1 -> table and 0x01 // Vertical mirroring
+            2 -> 0
+            3 -> 1
+            else -> table and 0x03
+        }
+        return (mappedTable * 1024) + offset
+    }
+
+    private fun readPpuMem(addr: Int): Int {
+        val a14 = addr and 0x3FFF
+        if (mapperId == 4) {
+            val a12 = (a14 ushr 12) and 0x01
+            if (prevA12 == 0 && a12 == 1 && renderingEnabled()) {
+                clockMmc3ScanlineCounter()
+            }
+            prevA12 = a12
+        }
+        return when {
+            a14 < 0x2000 -> chrRom[mapChrAddress(a14)].toInt() and 0xFF
+            a14 < 0x3F00 -> vram[mirrorNametableAddr(a14)].toInt() and 0xFF
+            else -> {
+                var palIdx = a14 and 0x1F
+                if (palIdx == 0x10 || palIdx == 0x14 || palIdx == 0x18 || palIdx == 0x1C) {
+                    palIdx -= 0x10
+                }
+                paletteRam[palIdx].toInt() and 0x3F
+            }
+        }
+    }
+
+    private fun writePpuMem(addr: Int, value: Int) {
+        val a14 = addr and 0x3FFF
+        val v = value and 0xFF
+        when {
+            a14 < 0x2000 -> {
+                if (chrIsRam && chrRom.isNotEmpty()) {
+                    chrRom[mapChrAddress(a14)] = v.toByte()
                 }
             }
-            in 0xC000..0xDFFF -> {
-                if (even) {
-                    mmc3IrqLatch = value
-                } else {
-                    mmc3IrqReload = true
+            a14 < 0x3F00 -> vram[mirrorNametableAddr(a14)] = v.toByte()
+            else -> {
+                var palIdx = a14 and 0x1F
+                if (palIdx == 0x10 || palIdx == 0x14 || palIdx == 0x18 || palIdx == 0x1C) {
+                    palIdx -= 0x10
                 }
-            }
-            in 0xE000..0xFFFF -> {
-                if (even) {
-                    mmc3IrqEnabled = false
-                    mmc3IrqPending = false
-                } else {
-                    mmc3IrqEnabled = true
-                }
+                paletteRam[palIdx] = (v and 0x3F).toByte()
             }
         }
     }
@@ -832,23 +575,24 @@ class NesCore {
     private fun readPpuRegister(reg: Int): Int {
         return when (reg) {
             0x2002 -> {
-                val res = (ppuStatus and 0xE0) or (ppuDataBuffer and 0x1F)
+                val res = ppuStatus
                 ppuStatus = ppuStatus and 0x7F
-                writeLatch = false
+                writeToggle = false
                 res
             }
             0x2004 -> oam[oamAddr].toInt() and 0xFF
             0x2007 -> {
-                val addr = ppuVramAddr and 0x3FFF
-                val data = if (addr >= 0x3F00) {
+                val addr = vramAddr and 0x3FFF
+                val ret = if (addr >= 0x3F00) {
+                    ppuDataBuffer = readPpuMem(addr - 0x1000)
                     readPpuMem(addr)
                 } else {
-                    val buffered = ppuDataBuffer
+                    val temp = ppuDataBuffer
                     ppuDataBuffer = readPpuMem(addr)
-                    buffered
+                    temp
                 }
-                ppuVramAddr = (ppuVramAddr + if ((ppuCtrl and 0x04) != 0) 32 else 1) and 0x7FFF
-                data
+                vramAddr = (vramAddr + if ((ppuCtrl and 0x04) != 0) 32 else 1) and 0x7FFF
+                ret
             }
             else -> 0
         }
@@ -858,7 +602,7 @@ class NesCore {
         when (reg) {
             0x2000 -> {
                 ppuCtrl = value
-                ppuTempAddr = (ppuTempAddr and 0xF3FF) or ((value and 0x03) shl 10)
+                tempAddr = (tempAddr and 0xF3FF) or ((value and 0x03) shl 10)
             }
             0x2001 -> ppuMask = value
             0x2003 -> oamAddr = value
@@ -867,397 +611,745 @@ class NesCore {
                 oamAddr = (oamAddr + 1) and 0xFF
             }
             0x2005 -> {
-                if (!writeLatch) {
-                    scrollX = value
-                    fineXScroll = value and 0x07
-                    ppuTempAddr = (ppuTempAddr and 0xFFE0) or ((value ushr 3) and 0x1F)
-                    writeLatch = true
+                if (!writeToggle) {
+                    fineX = value and 0x07
+                    tempAddr = (tempAddr and 0xFFE0) or ((value ushr 3) and 0x1F)
+                    writeToggle = true
                 } else {
-                    scrollY = value
-                    ppuTempAddr = (ppuTempAddr and 0x8C1F) or
+                    tempAddr = (tempAddr and 0x8C1F) or
                         ((value and 0x07) shl 12) or
                         (((value ushr 3) and 0x1F) shl 5)
-                    writeLatch = false
+                    writeToggle = false
                 }
             }
             0x2006 -> {
-                if (!writeLatch) {
-                    ppuTempAddr = (ppuTempAddr and 0x00FF) or ((value and 0x3F) shl 8)
-                    writeLatch = true
+                if (!writeToggle) {
+                    tempAddr = (tempAddr and 0x00FF) or ((value and 0x3F) shl 8)
+                    writeToggle = true
                 } else {
-                    ppuTempAddr = (ppuTempAddr and 0xFF00) or value
-                    ppuVramAddr = ppuTempAddr
-                    writeLatch = false
+                    tempAddr = (tempAddr and 0x7F00) or (value and 0xFF)
+                    vramAddr = tempAddr
+                    writeToggle = false
                 }
             }
             0x2007 -> {
-                writePpuMem(ppuVramAddr and 0x3FFF, value)
-                ppuVramAddr = (ppuVramAddr + if ((ppuCtrl and 0x04) != 0) 32 else 1) and 0x7FFF
+                writePpuMem(vramAddr, value)
+                vramAddr = (vramAddr + if ((ppuCtrl and 0x04) != 0) 32 else 1) and 0x7FFF
             }
         }
     }
 
-    private fun mirrorNametable(addr: Int): Int {
-        val offset = (addr - 0x2000) and 0x0FFF
-        val table = offset / 0x0400
-        val inner = offset % 0x0400
-        val mappedTable = when (mirrorMode) {
-            MirrorMode.HORIZONTAL -> (table ushr 1) and 0x01
-            MirrorMode.VERTICAL -> table and 0x01
-            MirrorMode.SINGLE_SCREEN_LOW -> 0
-            MirrorMode.SINGLE_SCREEN_HIGH -> 1
-        }
-        return (mappedTable * 0x0400) + inner
-    }
+    // -------------------------------------------------------------------------
+    // PPU Scanline Renderer
+    // -------------------------------------------------------------------------
 
-    private fun readPpuMem(addr: Int): Int {
-        val a14 = addr and 0x3FFF
-        return when {
-            a14 < 0x2000 -> readChr(a14)
-            a14 < 0x3F00 -> vram[mirrorNametable(a14)].toInt() and 0xFF
-            else -> {
-                var palAddr = a14 and 0x1F
-                if (palAddr == 0x10 || palAddr == 0x14 || palAddr == 0x18 || palAddr == 0x1C) {
-                    palAddr -= 0x10
-                }
-                paletteRam[palAddr].toInt() and 0x3F
-            }
-        }
-    }
-
-    private fun writePpuMem(addr: Int, value: Int) {
-        val a14 = addr and 0x3FFF
-        when {
-            a14 < 0x2000 -> writeChr(a14, value)
-            a14 < 0x3F00 -> vram[mirrorNametable(a14)] = value.toByte()
-            else -> {
-                var palAddr = a14 and 0x1F
-                if (palAddr == 0x10 || palAddr == 0x14 || palAddr == 0x18 || palAddr == 0x1C) {
-                    palAddr -= 0x10
-                }
-                paletteRam[palAddr] = (value and 0x3F).toByte()
-            }
-        }
+    private fun paletteColor(index: Int): Int {
+        val idx = (paletteRam[index and 0x1F].toInt() and 0x3F)
+        return NES_PALETTE[idx]
     }
 
     private fun renderScanline(yLine: Int) {
+        val rowOffset = yLine * SCREEN_WIDTH
+        val bgEnabled = (ppuMask and 0x08) != 0
+        val sprEnabled = (ppuMask and 0x10) != 0
+        val backdropColor = paletteColor(0)
+
+        if (!bgEnabled && !sprEnabled) {
+            frameBuffer.fill(backdropColor, rowOffset, rowOffset + SCREEN_WIDTH)
+            return
+        }
+
+        val bgOpaque = BooleanArray(SCREEN_WIDTH)
         val bgPatternBase = if ((ppuCtrl and 0x10) != 0) 0x1000 else 0x0000
-        val sprPatternBase = if ((ppuCtrl and 0x08) != 0) 0x1000 else 0x0000
-        val baseNametable = (ppuCtrl and 0x03) shl 10
-        val universalBgColor = nesPalette[paletteRam[0].toInt() and 0x3F]
+        val baseNametable = (vramAddr ushr 10) and 0x03
+        val scrollX = ((vramAddr and 0x1F) shl 3) or fineX
+        val scrollY = (((vramAddr ushr 5) and 0x1F) shl 3) or ((vramAddr ushr 12) and 0x07)
 
-        val rowStart = yLine * SCREEN_WIDTH
-        if ((ppuMask and 0x08) == 0) {
-            for (xCol in 0 until SCREEN_WIDTH) {
-                frameBuffer[rowStart + xCol] = universalBgColor
+        for (xPos in 0 until SCREEN_WIDTH) {
+            if (!bgEnabled) {
+                frameBuffer[rowOffset + xPos] = backdropColor
+                continue
             }
-        } else {
-            val scrolledY = (yLine + scrollY) % 240
-            val coarseY = scrolledY / 8
-            val fineY = scrolledY % 8
 
-            for (xCol in 0 until SCREEN_WIDTH) {
-                val scrolledX = (xCol + scrollX) and 0xFF
-                val coarseX = scrolledX / 8
-                val fineX = scrolledX % 8
+            val worldX = scrollX + xPos
+            val worldY = scrollY + yLine
+            val ntX = (worldX / 256) and 0x01
+            val ntY = (worldY / 240) and 0x01
+            val ntIndex = ((baseNametable xor (ntX or (ntY shl 1))) and 0x03)
+            val ntBase = 0x2000 + ntIndex * 0x0400
 
-                val ntAddr = 0x2000 + baseNametable + (coarseY * 32) + coarseX
-                val tileIndex = readPpuMem(ntAddr)
+            val tileX = (worldX % 256) / 8
+            val tileY = (worldY % 240) / 8
+            val fineTileX = (worldX % 256) % 8
+            val fineTileY = (worldY % 240) % 8
 
-                val attrAddr = 0x2000 + baseNametable + 0x03C0 + ((coarseY / 4) * 8) + (coarseX / 4)
-                val attrByte = readPpuMem(attrAddr)
-                val shift = (((coarseY % 4) / 2) shl 1) + ((coarseX % 4) / 2)
-                val paletteIdx = (attrByte ushr shift) and 0x03
+            val tileId = readPpuMem(ntBase + tileY * 32 + tileX)
+            val attrByte = readPpuMem(ntBase + 0x03C0 + (tileY / 4) * 8 + (tileX / 4))
+            val attrShift = (((tileY % 4) / 2) shl 2) or (((tileX % 4) / 2) shl 1)
+            val paletteIdx = ((attrByte ushr attrShift) and 0x03)
 
-                val tileAddr = bgPatternBase + (tileIndex * 16) + fineY
-                val loBit = (readPpuMem(tileAddr) ushr (7 - fineX)) and 0x01
-                val hiBit = (readPpuMem(tileAddr + 8) ushr (7 - fineX)) and 0x01
-                val colorId = (hiBit shl 1) or loBit
+            val plane0 = readPpuMem(bgPatternBase + tileId * 16 + fineTileY)
+            val plane1 = readPpuMem(bgPatternBase + tileId * 16 + 8 + fineTileY)
+            val bitPos = 7 - fineTileX
+            val colorBit = (((plane1 ushr bitPos) and 0x01) shl 1) or ((plane0 ushr bitPos) and 0x01)
 
-                val rgb = if (colorId == 0) {
-                    universalBgColor
-                } else {
-                    val palEntry = readPpuMem(0x3F00 + (paletteIdx * 4) + colorId)
-                    nesPalette[palEntry and 0x3F]
-                }
-                frameBuffer[rowStart + xCol] = rgb
+            if (colorBit == 0) {
+                frameBuffer[rowOffset + xPos] = backdropColor
+            } else {
+                bgOpaque[xPos] = true
+                frameBuffer[rowOffset + xPos] = paletteColor(paletteIdx * 4 + colorBit)
             }
         }
 
-        if ((ppuMask and 0x10) != 0) {
-            for (i in 0 until 64) {
-                val idx = i * 4
-                val sprY = (oam[idx].toInt() and 0xFF) + 1
-                if (yLine < sprY || yLine >= sprY + 8) continue
+        if (!sprEnabled) return
 
-                val tileIdx = oam[idx + 1].toInt() and 0xFF
-                val attr = oam[idx + 2].toInt() and 0xFF
-                val sprX = oam[idx + 3].toInt() and 0xFF
+        val tallSprites = (ppuCtrl and 0x20) != 0
+        val sprHeight = if (tallSprites) 16 else 8
+        val sprPatternBase = if ((ppuCtrl and 0x08) != 0) 0x1000 else 0x0000
 
-                val palIdx = attr and 0x03
-                val behindBg = (attr and 0x20) != 0
-                val flipH = (attr and 0x40) != 0
-                val flipV = (attr and 0x80) != 0
+        // Render in reverse OAM order so index 0 has highest priority
+        for (i in 63 downTo 0) {
+            val base = i * 4
+            val sprY = (oam[base].toInt() and 0xFF) + 1
+            if (yLine !in sprY until (sprY + sprHeight)) continue
 
-                val rowInTile = if (flipV) 7 - (yLine - sprY) else (yLine - sprY)
-                val tileAddr = sprPatternBase + (tileIdx * 16) + rowInTile
-                val plane0 = readPpuMem(tileAddr)
-                val plane1 = readPpuMem(tileAddr + 8)
+            val tileRaw = oam[base + 1].toInt() and 0xFF
+            val attr = oam[base + 2].toInt() and 0xFF
+            val sprX = oam[base + 3].toInt() and 0xFF
 
-                for (px in 0 until 8) {
-                    val targetX = sprX + px
-                    if (targetX >= SCREEN_WIDTH) continue
-                    val bitPos = if (flipH) px else (7 - px)
-                    val colorId = (((plane1 ushr bitPos) and 0x01) shl 1) or ((plane0 ushr bitPos) and 0x01)
-                    if (colorId == 0) continue
+            val palIndex = 0x10 + ((attr and 0x03) * 4)
+            val behindBg = (attr and 0x20) != 0
+            val flipH = (attr and 0x40) != 0
+            val flipV = (attr and 0x80) != 0
 
-                    if (i == 0 && (ppuMask and 0x08) != 0 && frameBuffer[rowStart + targetX] != universalBgColor) {
-                        ppuStatus = ppuStatus or 0x40
-                    }
+            var rowInSpr = yLine - sprY
+            if (flipV) rowInSpr = (sprHeight - 1) - rowInSpr
 
-                    if (!behindBg || frameBuffer[rowStart + targetX] == universalBgColor) {
-                        val palEntry = readPpuMem(0x3F10 + (palIdx * 4) + colorId)
-                        frameBuffer[rowStart + targetX] = nesPalette[palEntry and 0x3F]
-                    }
+            val (patternAddr, rowInTile) = if (tallSprites) {
+                val table = (tileRaw and 0x01) shl 12
+                val topTile = tileRaw and 0xFE
+                if (rowInSpr < 8) {
+                    (table + topTile * 16) to rowInSpr
+                } else {
+                    (table + (topTile + 1) * 16) to (rowInSpr - 8)
+                }
+            } else {
+                (sprPatternBase + tileRaw * 16) to rowInSpr
+            }
+
+            val lo = readPpuMem(patternAddr + rowInTile)
+            val hi = readPpuMem(patternAddr + 8 + rowInTile)
+
+            for (col in 0 until 8) {
+                val px = sprX + col
+                if (px !in 0 until SCREEN_WIDTH) continue
+                val bit = if (flipH) col else (7 - col)
+                val colorBit = (((hi ushr bit) and 0x01) shl 1) or ((lo ushr bit) and 0x01)
+                if (colorBit == 0) continue
+
+                if (i == 0 && bgOpaque[px] && px < 255) {
+                    ppuStatus = ppuStatus or 0x40
+                }
+
+                if (!behindBg || !bgOpaque[px]) {
+                    frameBuffer[rowOffset + px] = paletteColor(palIndex + colorBit)
                 }
             }
         }
     }
 
-    private fun push8(val8: Int) {
-        ram[0x0100 + sp] = (val8 and 0xFF).toByte()
+    // -------------------------------------------------------------------------
+    // APU Synthesizer
+    // -------------------------------------------------------------------------
+
+    private fun renderAudioSample(): Short {
+        val enabled = apuRegs[0x15].toInt() and 0xFF
+        var mix = 0.0
+
+        if ((enabled and 0x01) != 0) {
+            val timer = ((apuRegs[3].toInt() and 0x07) shl 8) or (apuRegs[2].toInt() and 0xFF)
+            val freq = 1789773.0 / (16.0 * (timer + 1))
+            val duty = when ((apuRegs[0].toInt() ushr 6) and 0x03) {
+                0 -> 0.125
+                1 -> 0.25
+                2 -> 0.5
+                else -> 0.75
+            }
+            val vol = (apuRegs[0].toInt() and 0x0F) / 15.0
+            pulse1Phase = (pulse1Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
+            mix += (if (pulse1Phase < duty) 0.25 else -0.25) * vol
+        }
+
+        if ((enabled and 0x02) != 0) {
+            val timer = ((apuRegs[7].toInt() and 0x07) shl 8) or (apuRegs[6].toInt() and 0xFF)
+            val freq = 1789773.0 / (16.0 * (timer + 1))
+            val duty = when ((apuRegs[4].toInt() ushr 6) and 0x03) {
+                0 -> 0.125
+                1 -> 0.25
+                2 -> 0.5
+                else -> 0.75
+            }
+            val vol = (apuRegs[4].toInt() and 0x0F) / 15.0
+            pulse2Phase = (pulse2Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
+            mix += (if (pulse2Phase < duty) 0.25 else -0.25) * vol
+        }
+
+        if ((enabled and 0x04) != 0) {
+            val timer = ((apuRegs[11].toInt() and 0x07) shl 8) or (apuRegs[10].toInt() and 0xFF)
+            if (timer >= 2) {
+                val freq = 1789773.0 / (32.0 * (timer + 1))
+                triPhase = (triPhase + freq / AUDIO_SAMPLE_RATE) % 1.0
+                val triWave = 1.0 - 4.0 * kotlin.math.abs(triPhase - 0.5)
+                mix += triWave * 0.22
+            }
+        }
+
+        if ((enabled and 0x08) != 0) {
+            val periodIdx = apuRegs[14].toInt() and 0x0F
+            val modeShort = (apuRegs[14].toInt() and 0x80) != 0
+            val vol = (apuRegs[12].toInt() and 0x0F) / 15.0
+            val rate = max(120.0, 22000.0 / (periodIdx + 1))
+            noisePhase += rate / AUDIO_SAMPLE_RATE
+            while (noisePhase >= 1.0) {
+                noisePhase -= 1.0
+                val tapBit = if (modeShort) 6 else 1
+                val feedback = ((noiseLfsr and 0x01) xor ((noiseLfsr ushr tapBit) and 0x01))
+                noiseLfsr = (noiseLfsr ushr 1) or (feedback shl 14)
+                noiseSample = if ((noiseLfsr and 0x01) == 0) 0.18 else -0.18
+            }
+            mix += noiseSample * vol
+        }
+
+        val clamped = max(-1.0, min(1.0, mix))
+        return (clamped * 24000.0).toInt().toShort()
+    }
+
+    private fun readApuStatus(): Int = apuRegs[0x15].toInt() and 0x1F
+
+    // -------------------------------------------------------------------------
+    // 6502 CPU Core
+    // -------------------------------------------------------------------------
+
+    private fun stepCpuInstruction() {
+        if (nmiPending) {
+            nmiPending = false
+            push16(pc)
+            push((status and 0xEF) or 0x20)
+            status = status or 0x04
+            pc = readCpu16(0xFFFA)
+            cpuCycles += 7
+            return
+        }
+        if (irqPending && (status and 0x04) == 0) {
+            irqPending = false
+            push16(pc)
+            push((status and 0xEF) or 0x20)
+            status = status or 0x04
+            pc = readCpu16(0xFFFE)
+            cpuCycles += 7
+            return
+        }
+
+        val opcode = readCpu(pc++)
+        executeOpcode(opcode)
+    }
+
+    private fun push(v: Int) {
+        ram[0x0100 or (sp and 0xFF)] = (v and 0xFF).toByte()
         sp = (sp - 1) and 0xFF
     }
 
-    private fun pop8(): Int {
+    private fun pop(): Int {
         sp = (sp + 1) and 0xFF
-        return ram[0x0100 + sp].toInt() and 0xFF
+        return ram[0x0100 or sp].toInt() and 0xFF
     }
 
-    private fun push16(val16: Int) {
-        push8((val16 ushr 8) and 0xFF)
-        push8(val16 and 0xFF)
+    private fun push16(v: Int) {
+        push((v ushr 8) and 0xFF)
+        push(v and 0xFF)
     }
 
     private fun pop16(): Int {
-        val lo = pop8()
-        val hi = pop8()
+        val lo = pop()
+        val hi = pop()
         return (hi shl 8) or lo
     }
 
-    private fun setZN(value: Int) {
-        val v = value and 0xFF
-        status = if (v == 0) status or 0x02 else status and 0xFD
-        status = if ((v and 0x80) != 0) status or 0x80 else status and 0x7F
+    private fun setZN(v: Int) {
+        val byteVal = v and 0xFF
+        status = if (byteVal == 0) status or 0x02 else status and 0xFD
+        status = if ((byteVal and 0x80) != 0) status or 0x80 else status and 0x7F
     }
 
-    private fun carry(): Int = status and 0x01
-    private fun setCarry(c: Boolean) {
-        status = if (c) status or 0x01 else status and 0xFE
+    private fun setFlag(mask: Int, enabled: Boolean) {
+        status = if (enabled) status or mask else status and mask.inv()
     }
 
-    private fun fetch8(): Int {
-        val v = readCpu8(pc)
-        pc = (pc + 1) and 0xFFFF
-        return v
-    }
+    private fun getFlag(mask: Int): Boolean = (status and mask) != 0
 
-    private fun fetch16(): Int {
-        val lo = fetch8()
-        val hi = fetch8()
+    private fun imm(): Int = readCpu(pc++)
+    private fun zp(): Int = readCpu(pc++) and 0xFF
+    private fun zpx(): Int = (readCpu(pc++) + x) and 0xFF
+    private fun zpy(): Int = (readCpu(pc++) + y) and 0xFF
+    private fun abs(): Int {
+        val addr = readCpu16(pc)
+        pc = (pc + 2) and 0xFFFF
+        return addr
+    }
+    private fun absx(): Int = (abs() + x) and 0xFFFF
+    private fun absy(): Int = (abs() + y) and 0xFFFF
+    private fun indx(): Int {
+        val base = (readCpu(pc++) + x) and 0xFF
+        val lo = ram[base].toInt() and 0xFF
+        val hi = ram[(base + 1) and 0xFF].toInt() and 0xFF
         return (hi shl 8) or lo
     }
-
-    private fun addrZp(): Int = fetch8()
-    private fun addrZpX(): Int = (fetch8() + x) and 0xFF
-    private fun addrZpY(): Int = (fetch8() + y) and 0xFF
-    private fun addrAbs(): Int = fetch16()
-    private fun addrAbsX(): Int = (fetch16() + x) and 0xFFFF
-    private fun addrAbsY(): Int = (fetch16() + y) and 0xFFFF
-    private fun addrIndX(): Int {
-        val ptr = (fetch8() + x) and 0xFF
-        val lo = readCpu8(ptr)
-        val hi = readCpu8((ptr + 1) and 0xFF)
-        return (hi shl 8) or lo
-    }
-    private fun addrIndY(): Int {
-        val ptr = fetch8()
-        val lo = readCpu8(ptr)
-        val hi = readCpu8((ptr + 1) and 0xFF)
+    private fun indy(): Int {
+        val base = readCpu(pc++) and 0xFF
+        val lo = ram[base].toInt() and 0xFF
+        val hi = ram[(base + 1) and 0xFF].toInt() and 0xFF
         return (((hi shl 8) or lo) + y) and 0xFFFF
     }
 
-    private fun adc(value: Int) {
-        val sum = a + value + carry()
-        setCarry(sum > 0xFF)
-        val overflow = ((a xor sum) and (value xor sum) and 0x80) != 0
-        status = if (overflow) status or 0x40 else status and 0xBF
+    private fun branch(cond: Boolean) {
+        val offset = imm().toByte().toInt()
+        if (cond) {
+            pc = (pc + offset) and 0xFFFF
+            cpuCycles++
+        }
+    }
+
+    private fun adc(valByte: Int) {
+        val carry = if (getFlag(0x01)) 1 else 0
+        val sum = a + valByte + carry
+        val overflow = ((a xor sum) and (valByte xor sum) and 0x80) != 0
+        setFlag(0x01, sum > 0xFF)
+        setFlag(0x40, overflow)
         a = sum and 0xFF
         setZN(a)
     }
 
-    private fun sbc(value: Int) {
-        adc(value xor 0xFF)
+    private fun sbc(valByte: Int) {
+        adc(valByte xor 0xFF)
     }
 
-    private fun cmp(regVal: Int, memVal: Int) {
-        setCarry(regVal >= memVal)
-        setZN((regVal - memVal) and 0xFF)
+    private fun cmp(reg: Int, valByte: Int) {
+        val diff = reg - valByte
+        setFlag(0x01, reg >= valByte)
+        setZN(diff)
     }
 
-    private fun branch(cond: Boolean): Int {
-        val offset = fetch8().toByte().toInt()
-        if (cond) {
-            pc = (pc + offset) and 0xFFFF
-            return 3
-        }
-        return 2
+    private fun aslVal(v: Int): Int {
+        setFlag(0x01, (v and 0x80) != 0)
+        val res = (v shl 1) and 0xFF
+        setZN(res)
+        return res
     }
 
-    private fun executeInstruction(): Int {
-        val op = fetch8()
-        return when (op) {
-            0xEA -> 2
-            0xA9 -> { a = fetch8(); setZN(a); 2 }
-            0xA5 -> { a = readCpu8(addrZp()); setZN(a); 3 }
-            0xB5 -> { a = readCpu8(addrZpX()); setZN(a); 4 }
-            0xAD -> { a = readCpu8(addrAbs()); setZN(a); 4 }
-            0xBD -> { a = readCpu8(addrAbsX()); setZN(a); 4 }
-            0xB9 -> { a = readCpu8(addrAbsY()); setZN(a); 4 }
-            0xA1 -> { a = readCpu8(addrIndX()); setZN(a); 6 }
-            0xB1 -> { a = readCpu8(addrIndY()); setZN(a); 5 }
+    private fun lsrVal(v: Int): Int {
+        setFlag(0x01, (v and 0x01) != 0)
+        val res = (v ushr 1) and 0xFF
+        setZN(res)
+        return res
+    }
 
-            0xA2 -> { x = fetch8(); setZN(x); 2 }
-            0xA6 -> { x = readCpu8(addrZp()); setZN(x); 3 }
-            0xB6 -> { x = readCpu8(addrZpY()); setZN(x); 4 }
-            0xAE -> { x = readCpu8(addrAbs()); setZN(x); 4 }
-            0xBE -> { x = readCpu8(addrAbsY()); setZN(x); 4 }
+    private fun rolVal(v: Int): Int {
+        val cIn = if (getFlag(0x01)) 1 else 0
+        setFlag(0x01, (v and 0x80) != 0)
+        val res = ((v shl 1) or cIn) and 0xFF
+        setZN(res)
+        return res
+    }
 
-            0xA0 -> { y = fetch8(); setZN(y); 2 }
-            0xA4 -> { y = readCpu8(addrZp()); setZN(y); 3 }
-            0xB4 -> { y = readCpu8(addrZpX()); setZN(y); 4 }
-            0xAC -> { y = readCpu8(addrAbs()); setZN(y); 4 }
-            0xBC -> { y = readCpu8(addrAbsX()); setZN(y); 4 }
+    private fun rorVal(v: Int): Int {
+        val cIn = if (getFlag(0x01)) 0x80 else 0
+        setFlag(0x01, (v and 0x01) != 0)
+        val res = ((v ushr 1) or cIn) and 0xFF
+        setZN(res)
+        return res
+    }
 
-            0x85 -> { writeCpu8(addrZp(), a); 3 }
-            0x95 -> { writeCpu8(addrZpX(), a); 4 }
-            0x8D -> { writeCpu8(addrAbs(), a); 4 }
-            0x9D -> { writeCpu8(addrAbsX(), a); 5 }
-            0x99 -> { writeCpu8(addrAbsY(), a); 5 }
-            0x81 -> { writeCpu8(addrIndX(), a); 6 }
-            0x91 -> { writeCpu8(addrIndY(), a); 6 }
+    private fun executeOpcode(op: Int) {
+        cpuCycles += 2
+        when (op) {
+            // LDA
+            0xA9 -> { a = imm(); setZN(a) }
+            0xA5 -> { a = readCpu(zp()); setZN(a) }
+            0xB5 -> { a = readCpu(zpx()); setZN(a) }
+            0xAD -> { a = readCpu(abs()); setZN(a) }
+            0xBD -> { a = readCpu(absx()); setZN(a) }
+            0xB9 -> { a = readCpu(absy()); setZN(a) }
+            0xA1 -> { a = readCpu(indx()); setZN(a) }
+            0xB1 -> { a = readCpu(indy()); setZN(a) }
 
-            0x86 -> { writeCpu8(addrZp(), x); 3 }
-            0x96 -> { writeCpu8(addrZpY(), x); 4 }
-            0x8E -> { writeCpu8(addrAbs(), x); 4 }
-            0x84 -> { writeCpu8(addrZp(), y); 3 }
-            0x94 -> { writeCpu8(addrZpX(), y); 4 }
-            0x8C -> { writeCpu8(addrAbs(), y); 4 }
+            // LDX
+            0xA2 -> { x = imm(); setZN(x) }
+            0xA6 -> { x = readCpu(zp()); setZN(x) }
+            0xB6 -> { x = readCpu(zpy()); setZN(x) }
+            0xAE -> { x = readCpu(abs()); setZN(x) }
+            0xBE -> { x = readCpu(absy()); setZN(x) }
 
-            0xAA -> { x = a; setZN(x); 2 }
-            0xA8 -> { y = a; setZN(y); 2 }
-            0x8A -> { a = x; setZN(a); 2 }
-            0x98 -> { a = y; setZN(a); 2 }
-            0xBA -> { x = sp; setZN(x); 2 }
-            0x9A -> { sp = x; 2 }
-            0x48 -> { push8(a); 3 }
-            0x68 -> { a = pop8(); setZN(a); 4 }
-            0x08 -> { push8(status or 0x30); 3 }
-            0x28 -> { status = (pop8() and 0xCF) or 0x20; 4 }
+            // LDY
+            0xA0 -> { y = imm(); setZN(y) }
+            0xA4 -> { y = readCpu(zp()); setZN(y) }
+            0xB4 -> { y = readCpu(zpx()); setZN(y) }
+            0xAC -> { y = readCpu(abs()); setZN(y) }
+            0xBC -> { y = readCpu(absx()); setZN(y) }
 
-            0x69 -> { adc(fetch8()); 2 }
-            0x65 -> { adc(readCpu8(addrZp())); 3 }
-            0x75 -> { adc(readCpu8(addrZpX())); 4 }
-            0x6D -> { adc(readCpu8(addrAbs())); 4 }
-            0x7D -> { adc(readCpu8(addrAbsX())); 4 }
-            0x79 -> { adc(readCpu8(addrAbsY())); 4 }
-            0x61 -> { adc(readCpu8(addrIndX())); 6 }
-            0x71 -> { adc(readCpu8(addrIndY())); 5 }
+            // STA
+            0x85 -> writeCpu(zp(), a)
+            0x95 -> writeCpu(zpx(), a)
+            0x8D -> writeCpu(abs(), a)
+            0x9D -> writeCpu(absx(), a)
+            0x99 -> writeCpu(absy(), a)
+            0x81 -> writeCpu(indx(), a)
+            0x91 -> writeCpu(indy(), a)
 
-            0xE9 -> { sbc(fetch8()); 2 }
-            0xE5 -> { sbc(readCpu8(addrZp())); 3 }
-            0xF5 -> { sbc(readCpu8(addrZpX())); 4 }
-            0xED -> { sbc(readCpu8(addrAbs())); 4 }
-            0xFD -> { sbc(readCpu8(addrAbsX())); 4 }
-            0xF9 -> { sbc(readCpu8(addrAbsY())); 4 }
-            0xE1 -> { sbc(readCpu8(addrIndX())); 6 }
-            0xF1 -> { sbc(readCpu8(addrIndY())); 5 }
+            // STX / STY
+            0x86 -> writeCpu(zp(), x)
+            0x96 -> writeCpu(zpy(), x)
+            0x8E -> writeCpu(abs(), x)
+            0x84 -> writeCpu(zp(), y)
+            0x94 -> writeCpu(zpx(), y)
+            0x8C -> writeCpu(abs(), y)
 
-            0x29 -> { a = a and fetch8(); setZN(a); 2 }
-            0x25 -> { a = a and readCpu8(addrZp()); setZN(a); 3 }
-            0x2D -> { a = a and readCpu8(addrAbs()); setZN(a); 4 }
-            0x09 -> { a = a or fetch8(); setZN(a); 2 }
-            0x05 -> { a = a or readCpu8(addrZp()); setZN(a); 3 }
-            0x0D -> { a = a or readCpu8(addrAbs()); setZN(a); 4 }
-            0x49 -> { a = a xor fetch8(); setZN(a); 2 }
-            0x45 -> { a = a xor readCpu8(addrZp()); setZN(a); 3 }
-            0x4D -> { a = a xor readCpu8(addrAbs()); setZN(a); 4 }
+            // Transfers
+            0xAA -> { x = a; setZN(x) }
+            0xA8 -> { y = a; setZN(y) }
+            0x8A -> { a = x; setZN(a) }
+            0x98 -> { a = y; setZN(a) }
+            0xBA -> { x = sp; setZN(x) }
+            0x9A -> { sp = x }
 
-            0xC9 -> { cmp(a, fetch8()); 2 }
-            0xC5 -> { cmp(a, readCpu8(addrZp())); 3 }
-            0xCD -> { cmp(a, readCpu8(addrAbs())); 4 }
-            0xE0 -> { cmp(x, fetch8()); 2 }
-            0xE4 -> { cmp(x, readCpu8(addrZp())); 3 }
-            0xEC -> { cmp(x, readCpu8(addrAbs())); 4 }
-            0xC0 -> { cmp(y, fetch8()); 2 }
-            0xC4 -> { cmp(y, readCpu8(addrZp())); 3 }
-            0xCC -> { cmp(y, readCpu8(addrAbs())); 4 }
+            // Stack
+            0x48 -> push(a)
+            0x68 -> { a = pop(); setZN(a) }
+            0x08 -> push(status or 0x30)
+            0x28 -> status = (pop() and 0xEF) or 0x20
 
-            0xE6 -> { val addr = addrZp(); val v = (readCpu8(addr) + 1) and 0xFF; writeCpu8(addr, v); setZN(v); 5 }
-            0xEE -> { val addr = addrAbs(); val v = (readCpu8(addr) + 1) and 0xFF; writeCpu8(addr, v); setZN(v); 6 }
-            0xC6 -> { val addr = addrZp(); val v = (readCpu8(addr) - 1) and 0xFF; writeCpu8(addr, v); setZN(v); 5 }
-            0xCE -> { val addr = addrAbs(); val v = (readCpu8(addr) - 1) and 0xFF; writeCpu8(addr, v); setZN(v); 6 }
-            0xE8 -> { x = (x + 1) and 0xFF; setZN(x); 2 }
-            0xC8 -> { y = (y + 1) and 0xFF; setZN(y); 2 }
-            0xCA -> { x = (x - 1) and 0xFF; setZN(x); 2 }
-            0x88 -> { y = (y - 1) and 0xFF; setZN(y); 2 }
+            // ADC
+            0x69 -> adc(imm())
+            0x65 -> adc(readCpu(zp()))
+            0x75 -> adc(readCpu(zpx()))
+            0x6D -> adc(readCpu(abs()))
+            0x7D -> adc(readCpu(absx()))
+            0x79 -> adc(readCpu(absy()))
+            0x61 -> adc(readCpu(indx()))
+            0x71 -> adc(readCpu(indy()))
 
-            0x0A -> { setCarry((a and 0x80) != 0); a = (a shl 1) and 0xFF; setZN(a); 2 }
-            0x4A -> { setCarry((a and 0x01) != 0); a = a ushr 1; setZN(a); 2 }
+            // SBC
+            0xE9, 0xEB -> sbc(imm())
+            0xE5 -> sbc(readCpu(zp()))
+            0xF5 -> sbc(readCpu(zpx()))
+            0xED -> sbc(readCpu(abs()))
+            0xFD -> sbc(readCpu(absx()))
+            0xF9 -> sbc(readCpu(absy()))
+            0xE1 -> sbc(readCpu(indx()))
+            0xF1 -> sbc(readCpu(indy()))
 
-            0x18 -> { setCarry(false); 2 }
-            0x38 -> { setCarry(true); 2 }
-            0x58 -> { status = status and 0xFB; 2 }
-            0x78 -> { status = status or 0x04; 2 }
-            0xD8 -> { status = status and 0xF7; 2 }
-            0xF8 -> { status = status or 0x08; 2 }
-            0xB8 -> { status = status and 0xBF; 2 }
+            // AND / ORA / EOR
+            0x29 -> { a = a and imm(); setZN(a) }
+            0x25 -> { a = a and readCpu(zp()); setZN(a) }
+            0x35 -> { a = a and readCpu(zpx()); setZN(a) }
+            0x2D -> { a = a and readCpu(abs()); setZN(a) }
+            0x3D -> { a = a and readCpu(absx()); setZN(a) }
+            0x39 -> { a = a and readCpu(absy()); setZN(a) }
+            0x21 -> { a = a and readCpu(indx()); setZN(a) }
+            0x31 -> { a = a and readCpu(indy()); setZN(a) }
 
-            0x10 -> branch((status and 0x80) == 0)
-            0x30 -> branch((status and 0x80) != 0)
-            0x50 -> branch((status and 0x40) == 0)
-            0x70 -> branch((status and 0x40) != 0)
-            0x90 -> branch((status and 0x01) == 0)
-            0xB0 -> branch((status and 0x01) != 0)
-            0xD0 -> branch((status and 0x02) == 0)
-            0xF0 -> branch((status and 0x02) != 0)
+            0x09 -> { a = a or imm(); setZN(a) }
+            0x05 -> { a = a or readCpu(zp()); setZN(a) }
+            0x15 -> { a = a or readCpu(zpx()); setZN(a) }
+            0x0D -> { a = a or readCpu(abs()); setZN(a) }
+            0x1D -> { a = a or readCpu(absx()); setZN(a) }
+            0x19 -> { a = a or readCpu(absy()); setZN(a) }
+            0x01 -> { a = a or readCpu(indx()); setZN(a) }
+            0x11 -> { a = a or readCpu(indy()); setZN(a) }
 
-            0x4C -> { pc = fetch16(); 3 }
+            0x49 -> { a = a xor imm(); setZN(a) }
+            0x45 -> { a = a xor readCpu(zp()); setZN(a) }
+            0x55 -> { a = a xor readCpu(zpx()); setZN(a) }
+            0x4D -> { a = a xor readCpu(abs()); setZN(a) }
+            0x5D -> { a = a xor readCpu(absx()); setZN(a) }
+            0x59 -> { a = a xor readCpu(absy()); setZN(a) }
+            0x41 -> { a = a xor readCpu(indx()); setZN(a) }
+            0x51 -> { a = a xor readCpu(indy()); setZN(a) }
+
+            // BIT
+            0x24 -> {
+                val v = readCpu(zp())
+                setFlag(0x02, (a and v) == 0)
+                setFlag(0x40, (v and 0x40) != 0)
+                setFlag(0x80, (v and 0x80) != 0)
+            }
+            0x2C -> {
+                val v = readCpu(abs())
+                setFlag(0x02, (a and v) == 0)
+                setFlag(0x40, (v and 0x40) != 0)
+                setFlag(0x80, (v and 0x80) != 0)
+            }
+
+            // CMP / CPX / CPY
+            0xC9 -> cmp(a, imm())
+            0xC5 -> cmp(a, readCpu(zp()))
+            0xD5 -> cmp(a, readCpu(zpx()))
+            0xCD -> cmp(a, readCpu(abs()))
+            0xDD -> cmp(a, readCpu(absx()))
+            0xD9 -> cmp(a, readCpu(absy()))
+            0xC1 -> cmp(a, readCpu(indx()))
+            0xD1 -> cmp(a, readCpu(indy()))
+
+            0xE0 -> cmp(x, imm())
+            0xE4 -> cmp(x, readCpu(zp()))
+            0xEC -> cmp(x, readCpu(abs()))
+
+            0xC0 -> cmp(y, imm())
+            0xC4 -> cmp(y, readCpu(zp()))
+            0xCC -> cmp(y, readCpu(abs()))
+
+            // INC / DEC / INX / DEX / INY / DEY
+            0xE6 -> { val addr = zp(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xF6 -> { val addr = zpx(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xEE -> { val addr = abs(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xFE -> { val addr = absx(); val v = (readCpu(addr) + 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+
+            0xC6 -> { val addr = zp(); val v = (readCpu(addr) - 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xD6 -> { val addr = zpx(); val v = (readCpu(addr) - 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xCE -> { val addr = abs(); val v = (readCpu(addr) - 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+            0xDE -> { val addr = absx(); val v = (readCpu(addr) - 1) and 0xFF; writeCpu(addr, v); setZN(v) }
+
+            0xE8 -> { x = (x + 1) and 0xFF; setZN(x) }
+            0xCA -> { x = (x - 1) and 0xFF; setZN(x) }
+            0xC8 -> { y = (y + 1) and 0xFF; setZN(y) }
+            0x88 -> { y = (y - 1) and 0xFF; setZN(y) }
+
+            // Shifts & Rotates
+            0x0A -> a = aslVal(a)
+            0x06 -> { val addr = zp(); writeCpu(addr, aslVal(readCpu(addr))) }
+            0x16 -> { val addr = zpx(); writeCpu(addr, aslVal(readCpu(addr))) }
+            0x0E -> { val addr = abs(); writeCpu(addr, aslVal(readCpu(addr))) }
+            0x1E -> { val addr = absx(); writeCpu(addr, aslVal(readCpu(addr))) }
+
+            0x4A -> a = lsrVal(a)
+            0x46 -> { val addr = zp(); writeCpu(addr, lsrVal(readCpu(addr))) }
+            0x56 -> { val addr = zpx(); writeCpu(addr, lsrVal(readCpu(addr))) }
+            0x4E -> { val addr = abs(); writeCpu(addr, lsrVal(readCpu(addr))) }
+            0x5E -> { val addr = absx(); writeCpu(addr, lsrVal(readCpu(addr))) }
+
+            0x2A -> a = rolVal(a)
+            0x26 -> { val addr = zp(); writeCpu(addr, rolVal(readCpu(addr))) }
+            0x36 -> { val addr = zpx(); writeCpu(addr, rolVal(readCpu(addr))) }
+            0x2E -> { val addr = abs(); writeCpu(addr, rolVal(readCpu(addr))) }
+            0x3E -> { val addr = absx(); writeCpu(addr, rolVal(readCpu(addr))) }
+
+            0x6A -> a = rorVal(a)
+            0x66 -> { val addr = zp(); writeCpu(addr, rorVal(readCpu(addr))) }
+            0x76 -> { val addr = zpx(); writeCpu(addr, rorVal(readCpu(addr))) }
+            0x6E -> { val addr = abs(); writeCpu(addr, rorVal(readCpu(addr))) }
+            0x7E -> { val addr = absx(); writeCpu(addr, rorVal(readCpu(addr))) }
+
+            // Branches
+            0x90 -> branch(!getFlag(0x01))
+            0xB0 -> branch(getFlag(0x01))
+            0xF0 -> branch(getFlag(0x02))
+            0xD0 -> branch(!getFlag(0x02))
+            0x10 -> branch(!getFlag(0x80))
+            0x30 -> branch(getFlag(0x80))
+            0x50 -> branch(!getFlag(0x40))
+            0x70 -> branch(getFlag(0x40))
+
+            // Jumps & Subroutines
+            0x4C -> pc = abs()
             0x6C -> {
-                val ptr = fetch16()
-                val lo = readCpu8(ptr)
+                val ptr = abs()
+                val lo = readCpu(ptr)
                 val hiAddr = (ptr and 0xFF00) or ((ptr + 1) and 0x00FF)
-                val hi = readCpu8(hiAddr)
+                val hi = readCpu(hiAddr)
                 pc = (hi shl 8) or lo
-                5
             }
             0x20 -> {
-                val target = fetch16()
-                push16((pc - 1) and 0xFFFF)
+                val target = abs()
+                val ret = (pc - 1) and 0xFFFF
+                push16(ret)
                 pc = target
-                6
             }
-            0x60 -> {
-                pc = (pop16() + 1) and 0xFFFF
-                6
-            }
+            0x60 -> pc = (pop16() + 1) and 0xFFFF
             0x40 -> {
-                status = (pop8() and 0xCF) or 0x20
+                status = (pop() and 0xEF) or 0x20
                 pc = pop16()
-                6
+            }
+            0x00 -> {
+                pc = (pc + 1) and 0xFFFF
+                push16(pc)
+                push(status or 0x30)
+                status = status or 0x04
+                pc = readCpu16(0xFFFE)
             }
 
-            else -> 2
+            // Flags
+            0x18 -> setFlag(0x01, false)
+            0x38 -> setFlag(0x01, true)
+            0x58 -> setFlag(0x04, false)
+            0x78 -> setFlag(0x04, true)
+            0xB8 -> setFlag(0x40, false)
+            0xD8 -> setFlag(0x80, false)
+            0xF8 -> setFlag(0x80, true)
+
+            // NOP
+            0xEA, 0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA -> Unit
+            0x80, 0x82, 0x89, 0xC2, 0xE2 -> { pc = (pc + 1) and 0xFFFF }
+            0x04, 0x44, 0x64 -> { pc = (pc + 1) and 0xFFFF }
+            0x14, 0x34, 0x54, 0x74, 0xD4, 0xF4 -> { pc = (pc + 1) and 0xFFFF }
+            0x0C -> { pc = (pc + 2) and 0xFFFF }
+            0x1C, 0x3C, 0x5C, 0x7C, 0xDC, 0xFC -> { pc = (pc + 2) and 0xFFFF }
+            else -> Unit
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Save States
+    // -------------------------------------------------------------------------
+
+    fun exportStateBytes(): ByteArray {
+        val baos = ByteArrayOutputStream()
+        DataOutputStream(baos).use { out ->
+            out.writeInt(STATE_MAGIC)
+            out.writeInt(STATE_VERSION)
+            out.writeInt(mapperId)
+            out.writeInt(mirrorMode)
+            out.writeBoolean(chrIsRam)
+
+            out.writeInt(pc)
+            out.writeInt(sp)
+            out.writeInt(a)
+            out.writeInt(x)
+            out.writeInt(y)
+            out.writeInt(status)
+            out.writeInt(cpuCycles)
+            out.writeBoolean(nmiPending)
+            out.writeBoolean(irqPending)
+
+            out.writeInt(controller1State)
+            out.writeInt(controller1Shift)
+            out.writeBoolean(controllerStrobe)
+
+            out.writeInt(oamAddr)
+            out.writeInt(ppuCtrl)
+            out.writeInt(ppuMask)
+            out.writeInt(ppuStatus)
+            out.writeInt(vramAddr)
+            out.writeInt(tempAddr)
+            out.writeInt(fineX)
+            out.writeBoolean(writeToggle)
+            out.writeInt(ppuDataBuffer)
+            out.writeInt(scanline)
+            out.writeInt(cycle)
+            out.writeInt(frameCounter)
+
+            out.writeInt(mmc1ShiftReg)
+            out.writeInt(mmc1ShiftCount)
+            out.writeInt(mmc1Control)
+            out.writeInt(mmc1ChrBank0)
+            out.writeInt(mmc1ChrBank1)
+            out.writeInt(mmc1PrgBank)
+
+            out.writeInt(mmc3BankSelect)
+            for (b in mmc3Banks) out.writeInt(b)
+            out.writeInt(mmc3Mirroring)
+            out.writeInt(mmc3PrgRamProtect)
+            out.writeInt(mmc3IrqLatch)
+            out.writeInt(mmc3IrqCounter)
+            out.writeBoolean(mmc3IrqReload)
+            out.writeBoolean(mmc3IrqEnabled)
+            out.writeInt(prevA12)
+
+            out.write(ram)
+            out.write(prgRam)
+            out.write(vram)
+            out.write(paletteRam)
+            out.write(oam)
+            out.write(apuRegs)
+
+            out.writeInt(if (chrIsRam) chrRom.size else 0)
+            if (chrIsRam) out.write(chrRom)
+        }
+        return baos.toByteArray()
+    }
+
+    fun importStateBytes(bytes: ByteArray): Boolean {
+        if (!romLoaded || bytes.isEmpty()) return false
+        return runCatching {
+            DataInputStream(ByteArrayInputStream(bytes)).use { inp ->
+                val magic = inp.readInt()
+                val version = inp.readInt()
+                if (magic != STATE_MAGIC || version != STATE_VERSION) return false
+
+                val savedMapper = inp.readInt()
+                if (savedMapper != mapperId) return false
+
+                mirrorMode = inp.readInt()
+                val savedChrRam = inp.readBoolean()
+
+                pc = inp.readInt()
+                sp = inp.readInt()
+                a = inp.readInt()
+                x = inp.readInt()
+                y = inp.readInt()
+                status = inp.readInt()
+                cpuCycles = inp.readInt()
+                nmiPending = inp.readBoolean()
+                irqPending = inp.readBoolean()
+
+                controller1State = inp.readInt()
+                controller1Shift = inp.readInt()
+                controllerStrobe = inp.readBoolean()
+
+                oamAddr = inp.readInt()
+                ppuCtrl = inp.readInt()
+                ppuMask = inp.readInt()
+                ppuStatus = inp.readInt()
+                vramAddr = inp.readInt()
+                tempAddr = inp.readInt()
+                fineX = inp.readInt()
+                writeToggle = inp.readBoolean()
+                ppuDataBuffer = inp.readInt()
+                scanline = inp.readInt()
+                cycle = inp.readInt()
+                frameCounter = inp.readInt()
+
+                mmc1ShiftReg = inp.readInt()
+                mmc1ShiftCount = inp.readInt()
+                mmc1Control = inp.readInt()
+                mmc1ChrBank0 = inp.readInt()
+                mmc1ChrBank1 = inp.readInt()
+                mmc1PrgBank = inp.readInt()
+
+                mmc3BankSelect = inp.readInt()
+                for (i in mmc3Banks.indices) mmc3Banks[i] = inp.readInt()
+                mmc3Mirroring = inp.readInt()
+                mmc3PrgRamProtect = inp.readInt()
+                mmc3IrqLatch = inp.readInt()
+                mmc3IrqCounter = inp.readInt()
+                mmc3IrqReload = inp.readBoolean()
+                mmc3IrqEnabled = inp.readBoolean()
+                prevA12 = inp.readInt()
+
+                inp.readFully(ram)
+                inp.readFully(prgRam)
+                inp.readFully(vram)
+                inp.readFully(paletteRam)
+                inp.readFully(oam)
+                inp.readFully(apuRegs)
+
+                val chrLen = inp.readInt()
+                if (chrLen > 0 && savedChrRam) {
+                    val buf = ByteArray(chrLen)
+                    inp.readFully(buf)
+                    chrRom = buf
+                    chrIsRam = true
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 }
