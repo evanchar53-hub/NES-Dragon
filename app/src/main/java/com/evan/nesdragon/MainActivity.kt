@@ -99,12 +99,13 @@ private data class MapperRowItem(
 )
 
 private fun createApuAudioTrack(): AudioTrack {
+    val frameBytes = NesCore.SAMPLES_PER_FRAME * 2
     val minBufferBytes = AudioTrack.getMinBufferSize(
         NesCore.AUDIO_SAMPLE_RATE,
         AudioFormat.CHANNEL_OUT_MONO,
         AudioFormat.ENCODING_PCM_16BIT
-    )
-    val bufferSizeBytes = (minBufferBytes * 2).coerceAtLeast(NesCore.SAMPLES_PER_FRAME * 2 * 2)
+    ).coerceAtLeast(frameBytes * 2)
+    val bufferSizeBytes = (minBufferBytes * 2).coerceAtLeast(frameBytes * 6)
 
     return AudioTrack.Builder()
         .setAudioAttributes(
@@ -123,6 +124,7 @@ private fun createApuAudioTrack(): AudioTrack {
         .setBufferSizeInBytes(bufferSizeBytes)
         .setTransferMode(AudioTrack.MODE_STREAM)
         .build().apply {
+            setVolume(1.0f)
             play()
         }
 }
@@ -808,7 +810,7 @@ private fun DragonEmulatorScreen(
                 nesCore.audioBuffer,
                 0,
                 NesCore.SAMPLES_PER_FRAME,
-                AudioTrack.WRITE_NON_BLOCKING
+                AudioTrack.WRITE_BLOCKING
             )
             frameCounter++
             delay(16L)
