@@ -72,8 +72,10 @@ import com.evan.nesdragon.emu.ControllerMapper
 import com.evan.nesdragon.emu.NesButtons
 import com.evan.nesdragon.emu.NesCore
 import com.evan.nesdragon.emu.SaveStateManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 private object DragonPalette {
     val VoidBg = Color(0xFF090B10)
@@ -794,75 +796,57 @@ private fun DragonEmulatorScreen(
         }
     }
 
-    LaunchedEffect(romTitle) {
-        while (isActive) {
-            nesCore.stepFrame()
-            bitmap.setPixels(
-                nesCore.frameBuffer,
-                0,
-                NesCore.SCREEN_WIDTH,
-                0,
-                0,
-                NesCore.SCREEN_WIDTH,
-                NesCore.SCREEN_HEIGHT
-            )
-            audioTrack.write(
-                nesCore.audioBuffer,
-                0,
-                NesCore.SAMPLES_PER_FRAME,
-                AudioTrack.WRITE_BLOCKING
-            )
-            frameCounter++
-            delay(16L)
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DragonPalette.VoidBg),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.76f)
-                .aspectRatio(NesCore.SCREEN_WIDTH.toFloat() / NesCore.SCREEN_HEIGHT.toFloat())
-                .background(Color.Black)
-        ) {
-            val imageBitmap = remember(frameCounter) { bitmap.asImageBitmap() }
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = romTitle,
-                contentScale = ContentScale.FillBounds,
-                filterQuality = FilterQuality.None,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val step = 6f
-                var y = 0f
-                while (y < size.height) {
-                    drawLine(
-                        color = Color.Black.copy(alpha = 0.16f),
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 2f
+    LaunchedEffect(romTitle, audioTrack) {
+        val targetFrameMs = 16L
+        withContext(Dispatchers.Default) {
+            while (isActive) {
+                val frameStart = System.nanoTime()
+                nesCore.stepFrame()
+                audioTrack.write(
+                    nesCore.audioBuffer,
+                    0,
+                    NesCore.SAMPLES_PER_FRAME,
+                    AudioTrack.WRITE_BLOCKING
+                )
+                withContext(Dispatchers.Main) {
+                    bitmap.setPixels(
+                        nesCore.frameBuffer,
+                        0,
+                        NesCore.SCREEN_WIDTH,
+                        0,
+                        0,
+                        NesCore.SCREEN_WIDTH,
+                        NesCore.SCREEN_HEIGHT
                     )
-                    y += step
+                    frameCounter++
+                }
+                val elapsedMs = (System.nanoTime() - frameStart) / 1_000_000L
+                val sleepMs = targetFrameMs - elapsedMs
+                if (sleepMs > 1L) {
+                    delay(sleepMs)
                 }
             }
         }
+    }
 
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(DragonPalette.VoidBg)
+    ) {
         Row(
             modifier = Modifier
-                .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .background(DragonPalette.PanelBg.copy(alpha = 0.92f))
+                .background(DragonPalette.PanelBg)
+                .border(1.dp, DragonPalette.BorderDim)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Image(
                     bitmap = dragonIconBitmap,
                     contentDescription = "NES Dragon Emblem",
@@ -875,7 +859,9 @@ private fun DragonEmulatorScreen(
                     color = DragonPalette.Gold,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,6 +912,44 @@ private fun DragonEmulatorScreen(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(NesCore.SCREEN_WIDTH.toFloat() / NesCore.SCREEN_HEIGHT.toFloat())
+                    .background(Color.Black)
+            ) {
+                val imageBitmap = remember(frameCounter) { bitmap.asImageBitmap() }
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = romTitle,
+                    contentScale = ContentScale.FillBounds,
+                    filterQuality = FilterQuality.None,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val step = 6f
+                    var y = 0f
+                    while (y < size.height) {
+                        drawLine(
+                            color = Color.Black.copy(alpha = 0.16f),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 2f
+                        )
+                        y += step
+                    }
                 }
             }
         }
