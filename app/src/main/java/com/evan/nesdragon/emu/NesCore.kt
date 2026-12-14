@@ -755,61 +755,76 @@ class NesCore {
         var mix = 0.0
 
         if ((enabled and 0x01) != 0) {
+            val reg0 = apuRegs[0].toInt() and 0xFF
             val timer = ((apuRegs[3].toInt() and 0x07) shl 8) or (apuRegs[2].toInt() and 0xFF)
-            val freq = 1789773.0 / (16.0 * (timer + 1))
-            val duty = when ((apuRegs[0].toInt() ushr 6) and 0x03) {
-                0 -> 0.125
-                1 -> 0.25
-                2 -> 0.5
-                else -> 0.75
+            val volRaw = reg0 and 0x0F
+            if (timer >= 8 && volRaw > 0) {
+                val freq = 1789773.0 / (16.0 * (timer + 1))
+                val duty = when ((reg0 ushr 6) and 0x03) {
+                    0 -> 0.125
+                    1 -> 0.25
+                    2 -> 0.5
+                    else -> 0.75
+                }
+                val vol = volRaw / 15.0
+                pulse1Phase = (pulse1Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
+                mix += (if (pulse1Phase < duty) 0.22 else -0.22) * vol
             }
-            val vol = (apuRegs[0].toInt() and 0x0F) / 15.0
-            pulse1Phase = (pulse1Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
-            mix += (if (pulse1Phase < duty) 0.25 else -0.25) * vol
         }
 
         if ((enabled and 0x02) != 0) {
+            val reg4 = apuRegs[4].toInt() and 0xFF
             val timer = ((apuRegs[7].toInt() and 0x07) shl 8) or (apuRegs[6].toInt() and 0xFF)
-            val freq = 1789773.0 / (16.0 * (timer + 1))
-            val duty = when ((apuRegs[4].toInt() ushr 6) and 0x03) {
-                0 -> 0.125
-                1 -> 0.25
-                2 -> 0.5
-                else -> 0.75
+            val volRaw = reg4 and 0x0F
+            if (timer >= 8 && volRaw > 0) {
+                val freq = 1789773.0 / (16.0 * (timer + 1))
+                val duty = when ((reg4 ushr 6) and 0x03) {
+                    0 -> 0.125
+                    1 -> 0.25
+                    2 -> 0.5
+                    else -> 0.75
+                }
+                val vol = volRaw / 15.0
+                pulse2Phase = (pulse2Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
+                mix += (if (pulse2Phase < duty) 0.22 else -0.22) * vol
             }
-            val vol = (apuRegs[4].toInt() and 0x0F) / 15.0
-            pulse2Phase = (pulse2Phase + freq / AUDIO_SAMPLE_RATE) % 1.0
-            mix += (if (pulse2Phase < duty) 0.25 else -0.25) * vol
         }
 
         if ((enabled and 0x04) != 0) {
+            val linearCounter = apuRegs[8].toInt() and 0x7F
             val timer = ((apuRegs[11].toInt() and 0x07) shl 8) or (apuRegs[10].toInt() and 0xFF)
-            if (timer >= 2) {
+            if (timer >= 2 && linearCounter > 0) {
                 val freq = 1789773.0 / (32.0 * (timer + 1))
-                triPhase = (triPhase + freq / AUDIO_SAMPLE_RATE) % 1.0
-                val triWave = 1.0 - 4.0 * abs(triPhase - 0.5)
-                mix += triWave * 0.22
+                if (freq < AUDIO_SAMPLE_RATE * 0.45) {
+                    triPhase = (triPhase + freq / AUDIO_SAMPLE_RATE) % 1.0
+                    val triWave = 1.0 - 4.0 * abs(triPhase - 0.5)
+                    mix += triWave * 0.20
+                }
             }
         }
 
         if ((enabled and 0x08) != 0) {
-            val periodIdx = apuRegs[14].toInt() and 0x0F
-            val modeShort = (apuRegs[14].toInt() and 0x80) != 0
-            val vol = (apuRegs[12].toInt() and 0x0F) / 15.0
-            val rate = max(120.0, 22000.0 / (periodIdx + 1))
-            noisePhase += rate / AUDIO_SAMPLE_RATE
-            while (noisePhase >= 1.0) {
-                noisePhase -= 1.0
-                val tapBit = if (modeShort) 6 else 1
-                val feedback = (noiseLfsr and 0x01) xor ((noiseLfsr ushr tapBit) and 0x01)
-                noiseLfsr = (noiseLfsr ushr 1) or (feedback shl 14)
-                noiseSample = if ((noiseLfsr and 0x01) == 0) 0.18 else -0.18
+            val reg12 = apuRegs[12].toInt() and 0xFF
+            val volRaw = reg12 and 0x0F
+            if (volRaw > 0) {
+                val periodIdx = apuRegs[14].toInt() and 0x0F
+                val modeShort = (apuRegs[14].toInt() and 0x80) != 0
+                val vol = volRaw / 15.0
+                val rate = max(120.0, 22000.0 / (periodIdx + 1))
+                noisePhase += rate / AUDIO_SAMPLE_RATE
+                while (noisePhase >= 1.0) {
+                    noisePhase -= 1.0
+                    val tapBit = if (modeShort) 6 else 1
+                    val feedback = (noiseLfsr and 0x01) xor ((noiseLfsr ushr tapBit) and 0x01)
+                    noiseLfsr = (noiseLfsr ushr 1) or (feedback shl 14)
+                    noiseSample = if ((noiseLfsr and 0x01) == 0) 0.14 else -0.14
+                }
+                mix += noiseSample * vol
             }
-            mix += noiseSample * vol
         }
 
         val clamped = max(-1.0, min(1.0, mix))
-        return (clamped * 24000.0).toInt().toShort()
+        return (clamped * 22000.0).toInt().toShort()
     }
 
     private fun readApuStatus(): Int = apuRegs[0x15].toInt() and 0x1F
