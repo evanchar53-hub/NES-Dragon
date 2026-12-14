@@ -68,7 +68,7 @@ class NesCore {
     private var a = 0
     private var x = 0
     private var y = 0
-    private var status = 0x24 // I + U
+    private var status = 0x24
     private var cpuCycles = 0
     private var nmiPending = false
     private var irqPending = false
@@ -189,22 +189,20 @@ class NesCore {
                     nmiPending = true
                 }
             } else if (scanline == 261) {
-                ppuStatus = ppuStatus and 0x7F
-                ppuStatus = ppuStatus and 0xBF
-                ppuStatus = ppuStatus and 0xDF
+                ppuStatus = ppuStatus and 0x1F
                 if (renderingEnabled()) {
                     vramAddr = tempAddr
                 }
+            }
+
+            if (mapperId == 4 && renderingEnabled() && scanline in 0..239) {
+                clockMmc3ScanlineCounter()
             }
 
             val lineCycles = if (scanline % 3 == 0) 114 else 113
             for (c in 0 until lineCycles) {
                 cycle = c
                 stepCpuInstruction()
-
-                if (mapperId == 4 && renderingEnabled() && scanline in 0..239 && c == 65) {
-                    clockMmc3ScanlineCounter()
-                }
 
                 audioAcc += 1.0
                 while (audioAcc >= sampleStepCycles && sampleIdx < SAMPLES_PER_FRAME) {
@@ -536,9 +534,6 @@ class NesCore {
         val a14 = addr and 0x3FFF
         if (mapperId == 4) {
             val a12 = (a14 ushr 12) and 0x01
-            if (prevA12 == 0 && a12 == 1 && renderingEnabled()) {
-                clockMmc3ScanlineCounter()
-            }
             prevA12 = a12
         }
         return when {
