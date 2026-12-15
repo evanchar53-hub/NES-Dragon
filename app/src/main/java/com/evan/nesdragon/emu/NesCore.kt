@@ -48,6 +48,11 @@ class NesCore {
             0xFFD6DE7B.toInt(), 0xFFBCE878.toInt(), 0xFFA6EE95.toInt(), 0xFF9CECC0.toInt(),
             0xFFA0E4E8.toInt(), 0xFFA0A0A0.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt()
         )
+
+        private val LENGTH_TABLE = intArrayOf(
+            10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+            12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30
+        )
     }
 
     val frameBuffer = IntArray(SCREEN_WIDTH * SCREEN_HEIGHT) { 0xFF000000.toInt() }
@@ -105,6 +110,9 @@ class NesCore {
     private var mmc1ChrBank1 = 0
     private var mmc1PrgBank = 0
 
+    // Mapper 3 (CNROM) state
+    private var cnromChrBank = 0
+
     // Mapper 4 (MMC3) state
     private var mmc3BankSelect = 0
     private val mmc3Banks = IntArray(8)
@@ -116,6 +124,15 @@ class NesCore {
     private var mmc3IrqEnabled = false
     private var prevA12 = 0
 
+    // Mapper 64 (Tengen RAMBO-1) state
+    private var ramboBankSelect = 0
+    private val ramboRegs = IntArray(16)
+    private var ramboIrqLatch = 0
+    private var ramboIrqCounter = 0
+    private var ramboIrqReload = false
+    private var ramboIrqEnabled = false
+    private var ramboIrqCycleMode = false
+
     // APU state (Pulse 1, Pulse 2, Triangle, Noise)
     private val apuRegs = ByteArray(24)
     private var pulse1Phase = 0.0
@@ -124,6 +141,23 @@ class NesCore {
     private var noiseLfsr = 0x7FFF
     private var noisePhase = 0.0
     private var noiseSample = 0.0
+
+    private var pulse1Len = 0
+    private var pulse2Len = 0
+    private var triLen = 0
+    private var noiseLen = 0
+    private var triLinearCounter = 0
+    private var triLinearReload = false
+    private var pulse1EnvDiv = 0
+    private var pulse1EnvDecay = 15
+    private var pulse1EnvStart = false
+    private var pulse2EnvDiv = 0
+    private var pulse2EnvDecay = 15
+    private var pulse2EnvStart = false
+    private var noiseEnvDiv = 0
+    private var noiseEnvDecay = 15
+    private var noiseEnvStart = false
+    private var apuQuarterFrameAcc = 0
 
     fun loadRom(bytes: ByteArray): Boolean {
         if (bytes.size < 16) return false
@@ -198,6 +232,9 @@ class NesCore {
             if (mapperId == 4 && renderingEnabled() && scanline in 0..239) {
                 clockMmc3ScanlineCounter()
             }
+            if (mapperId == 64 && renderingEnabled() && !ramboIrqCycleMode && scanline in 0..239) {
+                clockRamboScanlineCounter()
+            }
 
             val lineCycles = if (scanline % 3 == 0) 114 else 113
             for (c in 0 until lineCycles) {
@@ -213,6 +250,18 @@ class NesCore {
 
             if (scanline in 0..239) {
                 renderScanline(scanline)
+                if (renderingEnabled()) {
+                    vramAddr = (vramAddr and 0xFBE0) or (tempAddr and 0x041F)
+                }
+            }
+
+            apuQuarterFrameAcc += 4
+            if (apuQuarterFrameAcc >= 262) {
+                apuQuarterFrameAcc -= 262
+                clockApuQuarterFrame()
+                if ((scanline and 0x01) == 0) {
+                    clockApuHalfFrame()
+                }
             }
         }
 
@@ -254,6 +303,8 @@ class NesCore {
         mmc1ChrBank1 = 0
         mmc1PrgBank = 0
 
+        cnromChrBank = 0
+
         mmc3BankSelect = 0
         mmc3Banks.fill(0)
         val num8kBanks = max(1, prgRom.size / 8192)
@@ -266,6 +317,31 @@ class NesCore {
         mmc3IrqReload = false
         mmc3IrqEnabled = false
         prevA12 = 0
+
+        ramboBankSelect = 0
+        ramboRegs.fill(0)
+        ramboIrqLatch = 0
+        ramboIrqCounter = 0
+        ramboIrqReload = false
+        ramboIrqEnabled = false
+        ramboIrqCycleMode = false
+
+        pulse1Len = 0
+        pulse2Len = 0
+        triLen = 0
+        noiseLen = 0
+        triLinearCounter = 0
+        triLinearReload = false
+        pulse1EnvDiv = 0
+        pulse1EnvDecay = 15
+        pulse1EnvStart = false
+        pulse2EnvDiv = 0
+        pulse2EnvDecay = 15
+        pulse2EnvStart = false
+        noiseEnvDiv = 0
+        noiseEnvDecay = 15
+        noiseEnvStart = false
+        apuQuarterFrameAcc = 0
 
         sp = 0xFD
         a = 0
@@ -305,9 +381,44 @@ class NesCore {
                     controllerStrobe = strobe
                 } else {
                     apuRegs[a16 - 0x4000] = v.toByte()
-                    if (a16 == 0x4003) pulse1Phase = 0.0
-                    if (a16 == 0x4007) pulse2Phase = 0.0
-                    if (a16 == 0x400B) triPhase = 0.0
+                    when (a16) {
+                        0x4003 -> {
+                            pulse1Phase = 0.0
+                            pulse1EnvStart = true
+                            if ((apuRegs[0x15].toInt() and 0x01) != 0) {
+                                pulse1Len = LENGTH_TABLE[(v ushr 3) and 0x1F]
+                            }
+                        }
+                        0x4007 -> {
+                            pulse2Phase = 0.0
+                            pulse2EnvStart = true
+                            if ((apuRegs[0x15].toInt() and 0x02) != 0) {
+                                pulse2Len = LENGTH_TABLE[(v ushr 3) and 0x1F]
+                            }
+                        }
+                        0x4008 -> {
+                            triLinearCounter = v and 0x7F
+                        }
+                        0x400B -> {
+                            triPhase = 0.0
+                            triLinearReload = true
+                            if ((apuRegs[0x15].toInt() and 0x04) != 0) {
+                                triLen = LENGTH_TABLE[(v ushr 3) and 0x1F]
+                            }
+                        }
+                        0x400F -> {
+                            noiseEnvStart = true
+                            if ((apuRegs[0x15].toInt() and 0x08) != 0) {
+                                noiseLen = LENGTH_TABLE[(v ushr 3) and 0x1F]
+                            }
+                        }
+                        0x4015 -> {
+                            if ((v and 0x01) == 0) pulse1Len = 0
+                            if ((v and 0x02) == 0) pulse2Len = 0
+                            if ((v and 0x04) == 0) triLen = 0
+                            if ((v and 0x08) == 0) noiseLen = 0
+                        }
+                    }
                 }
             }
             a16 in 0x6000..0x7FFF -> {
@@ -345,7 +456,7 @@ class NesCore {
     private fun readPrg(addr: Int): Int {
         if (prgRom.isEmpty()) return 0
         val offset = when (mapperId) {
-            0 -> {
+            0, 3 -> {
                 if (prgRom.size <= 16384) {
                     (addr - 0x8000) and 0x3FFF
                 } else {
@@ -354,6 +465,7 @@ class NesCore {
             }
             1 -> mapMmc1PrgOffset(addr)
             4 -> mapMmc3PrgOffset(addr)
+            64 -> mapRamboPrgOffset(addr)
             else -> (addr - 0x8000) % prgRom.size
         }
         return prgRom[Math.floorMod(offset, prgRom.size)].toInt() and 0xFF
@@ -401,10 +513,36 @@ class NesCore {
         return Math.floorMod(bank, totalBanks) * bankSize + within
     }
 
+    private fun mapRamboPrgOffset(addr: Int): Int {
+        val bankSize = 8192
+        val totalBanks = max(1, prgRom.size / bankSize)
+        val prgMode = (ramboBankSelect ushr 6) and 0x01
+        val slot = (addr - 0x8000) ushr 13
+        val within = addr and 0x1FFF
+        val bank = if (prgMode == 0) {
+            when (slot) {
+                0 -> ramboRegs[6]
+                1 -> ramboRegs[7]
+                2 -> ramboRegs[15]
+                else -> totalBanks - 1
+            }
+        } else {
+            when (slot) {
+                0 -> ramboRegs[15]
+                1 -> ramboRegs[6]
+                2 -> ramboRegs[7]
+                else -> totalBanks - 1
+            }
+        }
+        return Math.floorMod(bank, totalBanks) * bankSize + within
+    }
+
     private fun writeMapper(addr: Int, value: Int) {
         when (mapperId) {
             1 -> writeMmc1(addr, value)
+            3 -> cnromChrBank = value and 0x03
             4 -> writeMmc3(addr, value)
+            64 -> writeRambo(addr, value)
         }
     }
 
@@ -460,6 +598,28 @@ class NesCore {
         }
     }
 
+    private fun writeRambo(addr: Int, value: Int) {
+        when (addr and 0xE001) {
+            0x8000 -> ramboBankSelect = value
+            0x8001 -> ramboRegs[ramboBankSelect and 0x0F] = value
+            0xA000 -> {
+                if (mirrorMode != 4) {
+                    mirrorMode = if ((value and 0x01) != 0) 0 else 1
+                }
+            }
+            0xC000 -> ramboIrqLatch = value
+            0xC001 -> {
+                ramboIrqCycleMode = (value and 0x01) != 0
+                ramboIrqReload = true
+            }
+            0xE000 -> {
+                ramboIrqEnabled = false
+                irqPending = false
+            }
+            0xE001 -> ramboIrqEnabled = true
+        }
+    }
+
     private fun clockMmc3ScanlineCounter() {
         if (mmc3IrqCounter == 0 || mmc3IrqReload) {
             mmc3IrqCounter = mmc3IrqLatch
@@ -472,13 +632,31 @@ class NesCore {
         }
     }
 
+    private fun clockRamboScanlineCounter() {
+        if (ramboIrqCounter == 0 || ramboIrqReload) {
+            ramboIrqCounter = ramboIrqLatch
+            ramboIrqReload = false
+        } else {
+            ramboIrqCounter--
+        }
+        if (ramboIrqCounter == 0 && ramboIrqEnabled) {
+            irqPending = true
+        }
+    }
+
     private fun mapChrAddress(addr: Int): Int {
         val a14 = addr and 0x3FFF
         if (a14 < 0x2000) {
             if (chrRom.isEmpty()) return 0
             return when (mapperId) {
                 1 -> mapMmc1ChrOffset(a14)
+                3 -> {
+                    val total8k = max(1, chrRom.size / 8192)
+                    val bank = Math.floorMod(cnromChrBank, total8k)
+                    (bank * 8192 + a14) % chrRom.size
+                }
                 4 -> mapMmc3ChrOffset(a14)
+                64 -> mapRamboChrOffset(a14)
                 else -> a14 % chrRom.size
             }
         }
@@ -512,6 +690,38 @@ class NesCore {
             5 -> mmc3Banks[3]
             6 -> mmc3Banks[4]
             else -> mmc3Banks[5]
+        }
+        return Math.floorMod(bank1k, total1k) * 1024 + (addr and 0x03FF)
+    }
+
+    private fun mapRamboChrOffset(addr: Int): Int {
+        val total1k = max(1, chrRom.size / 1024)
+        val chrInv = ((ramboBankSelect ushr 7) and 0x01) != 0
+        val full1kMode = ((ramboBankSelect ushr 5) and 0x01) != 0
+        val idx = addr ushr 10
+        val mappedIdx = if (chrInv) idx xor 0x04 else idx
+        val bank1k = if (full1kMode) {
+            when (mappedIdx) {
+                0 -> ramboRegs[0]
+                1 -> ramboRegs[8]
+                2 -> ramboRegs[1]
+                3 -> ramboRegs[9]
+                4 -> ramboRegs[2]
+                5 -> ramboRegs[3]
+                6 -> ramboRegs[4]
+                else -> ramboRegs[5]
+            }
+        } else {
+            when (mappedIdx) {
+                0 -> ramboRegs[0] and 0xFE
+                1 -> (ramboRegs[0] and 0xFE) or 0x01
+                2 -> ramboRegs[1] and 0xFE
+                3 -> (ramboRegs[1] and 0xFE) or 0x01
+                4 -> ramboRegs[2]
+                5 -> ramboRegs[3]
+                6 -> ramboRegs[4]
+                else -> ramboRegs[5]
+            }
         }
         return Math.floorMod(bank1k, total1k) * 1024 + (addr and 0x03FF)
     }
@@ -750,14 +960,72 @@ class NesCore {
         }
     }
 
+    private fun clockApuQuarterFrame() {
+        val r0 = apuRegs[0].toInt() and 0xFF
+        if (pulse1EnvStart) {
+            pulse1EnvStart = false
+            pulse1EnvDecay = 15
+            pulse1EnvDiv = r0 and 0x0F
+        } else if (pulse1EnvDiv > 0) {
+            pulse1EnvDiv--
+        } else {
+            pulse1EnvDiv = r0 and 0x0F
+            if (pulse1EnvDecay > 0) pulse1EnvDecay--
+            else if ((r0 and 0x20) != 0) pulse1EnvDecay = 15
+        }
+
+        val r4 = apuRegs[4].toInt() and 0xFF
+        if (pulse2EnvStart) {
+            pulse2EnvStart = false
+            pulse2EnvDecay = 15
+            pulse2EnvDiv = r4 and 0x0F
+        } else if (pulse2EnvDiv > 0) {
+            pulse2EnvDiv--
+        } else {
+            pulse2EnvDiv = r4 and 0x0F
+            if (pulse2EnvDecay > 0) pulse2EnvDecay--
+            else if ((r4 and 0x20) != 0) pulse2EnvDecay = 15
+        }
+
+        val r12 = apuRegs[12].toInt() and 0xFF
+        if (noiseEnvStart) {
+            noiseEnvStart = false
+            noiseEnvDecay = 15
+            noiseEnvDiv = r12 and 0x0F
+        } else if (noiseEnvDiv > 0) {
+            noiseEnvDiv--
+        } else {
+            noiseEnvDiv = r12 and 0x0F
+            if (noiseEnvDecay > 0) noiseEnvDecay--
+            else if ((r12 and 0x20) != 0) noiseEnvDecay = 15
+        }
+
+        val r8 = apuRegs[8].toInt() and 0xFF
+        if (triLinearReload) {
+            triLinearCounter = r8 and 0x7F
+        } else if (triLinearCounter > 0) {
+            triLinearCounter--
+        }
+        if ((r8 and 0x80) == 0) {
+            triLinearReload = false
+        }
+    }
+
+    private fun clockApuHalfFrame() {
+        if ((apuRegs[0].toInt() and 0x20) == 0 && pulse1Len > 0) pulse1Len--
+        if ((apuRegs[4].toInt() and 0x20) == 0 && pulse2Len > 0) pulse2Len--
+        if ((apuRegs[8].toInt() and 0x80) == 0 && triLen > 0) triLen--
+        if ((apuRegs[12].toInt() and 0x20) == 0 && noiseLen > 0) noiseLen--
+    }
+
     private fun renderAudioSample(): Short {
         val enabled = apuRegs[0x15].toInt() and 0xFF
         var mix = 0.0
 
-        if ((enabled and 0x01) != 0) {
+        if ((enabled and 0x01) != 0 && pulse1Len > 0) {
             val reg0 = apuRegs[0].toInt() and 0xFF
             val timer = ((apuRegs[3].toInt() and 0x07) shl 8) or (apuRegs[2].toInt() and 0xFF)
-            val volRaw = reg0 and 0x0F
+            val volRaw = if ((reg0 and 0x10) != 0) (reg0 and 0x0F) else pulse1EnvDecay
             if (timer >= 8 && volRaw > 0) {
                 val freq = 1789773.0 / (16.0 * (timer + 1))
                 val duty = when ((reg0 ushr 6) and 0x03) {
@@ -772,10 +1040,10 @@ class NesCore {
             }
         }
 
-        if ((enabled and 0x02) != 0) {
+        if ((enabled and 0x02) != 0 && pulse2Len > 0) {
             val reg4 = apuRegs[4].toInt() and 0xFF
             val timer = ((apuRegs[7].toInt() and 0x07) shl 8) or (apuRegs[6].toInt() and 0xFF)
-            val volRaw = reg4 and 0x0F
+            val volRaw = if ((reg4 and 0x10) != 0) (reg4 and 0x0F) else pulse2EnvDecay
             if (timer >= 8 && volRaw > 0) {
                 val freq = 1789773.0 / (16.0 * (timer + 1))
                 val duty = when ((reg4 ushr 6) and 0x03) {
@@ -790,10 +1058,9 @@ class NesCore {
             }
         }
 
-        if ((enabled and 0x04) != 0) {
-            val linearCounter = apuRegs[8].toInt() and 0x7F
+        if ((enabled and 0x04) != 0 && triLen > 0 && triLinearCounter > 0) {
             val timer = ((apuRegs[11].toInt() and 0x07) shl 8) or (apuRegs[10].toInt() and 0xFF)
-            if (timer >= 2 && linearCounter > 0) {
+            if (timer >= 2) {
                 val freq = 1789773.0 / (32.0 * (timer + 1))
                 if (freq < AUDIO_SAMPLE_RATE * 0.45) {
                     triPhase = (triPhase + freq / AUDIO_SAMPLE_RATE) % 1.0
@@ -803,9 +1070,9 @@ class NesCore {
             }
         }
 
-        if ((enabled and 0x08) != 0) {
+        if ((enabled and 0x08) != 0 && noiseLen > 0) {
             val reg12 = apuRegs[12].toInt() and 0xFF
-            val volRaw = reg12 and 0x0F
+            val volRaw = if ((reg12 and 0x10) != 0) (reg12 and 0x0F) else noiseEnvDecay
             if (volRaw > 0) {
                 val periodIdx = apuRegs[14].toInt() and 0x0F
                 val modeShort = (apuRegs[14].toInt() and 0x80) != 0
@@ -827,7 +1094,14 @@ class NesCore {
         return (clamped * 22000.0).toInt().toShort()
     }
 
-    private fun readApuStatus(): Int = apuRegs[0x15].toInt() and 0x1F
+    private fun readApuStatus(): Int {
+        var s = apuRegs[0x15].toInt() and 0x1F
+        if (pulse1Len > 0) s = s or 0x01
+        if (pulse2Len > 0) s = s or 0x02
+        if (triLen > 0) s = s or 0x04
+        if (noiseLen > 0) s = s or 0x08
+        return s
+    }
 
     private fun stepCpuInstruction() {
         if (nmiPending) {
@@ -1230,6 +1504,8 @@ class NesCore {
             out.writeInt(mmc1ChrBank1)
             out.writeInt(mmc1PrgBank)
 
+            out.writeInt(cnromChrBank)
+
             out.writeInt(mmc3BankSelect)
             for (b in mmc3Banks) out.writeInt(b)
             out.writeInt(mmc3Mirroring)
@@ -1239,6 +1515,14 @@ class NesCore {
             out.writeBoolean(mmc3IrqReload)
             out.writeBoolean(mmc3IrqEnabled)
             out.writeInt(prevA12)
+
+            out.writeInt(ramboBankSelect)
+            for (r in ramboRegs) out.writeInt(r)
+            out.writeInt(ramboIrqLatch)
+            out.writeInt(ramboIrqCounter)
+            out.writeBoolean(ramboIrqReload)
+            out.writeBoolean(ramboIrqEnabled)
+            out.writeBoolean(ramboIrqCycleMode)
 
             out.write(ram)
             out.write(prgRam)
@@ -1301,6 +1585,8 @@ class NesCore {
                 mmc1ChrBank1 = inp.readInt()
                 mmc1PrgBank = inp.readInt()
 
+                cnromChrBank = inp.readInt()
+
                 mmc3BankSelect = inp.readInt()
                 for (i in mmc3Banks.indices) mmc3Banks[i] = inp.readInt()
                 mmc3Mirroring = inp.readInt()
@@ -1310,6 +1596,14 @@ class NesCore {
                 mmc3IrqReload = inp.readBoolean()
                 mmc3IrqEnabled = inp.readBoolean()
                 prevA12 = inp.readInt()
+
+                ramboBankSelect = inp.readInt()
+                for (i in ramboRegs.indices) ramboRegs[i] = inp.readInt()
+                ramboIrqLatch = inp.readInt()
+                ramboIrqCounter = inp.readInt()
+                ramboIrqReload = inp.readBoolean()
+                ramboIrqEnabled = inp.readBoolean()
+                ramboIrqCycleMode = inp.readBoolean()
 
                 inp.readFully(ram)
                 inp.readFully(prgRam)
