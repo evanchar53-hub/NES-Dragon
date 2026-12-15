@@ -73,7 +73,6 @@ import com.evan.nesdragon.emu.NesButtons
 import com.evan.nesdragon.emu.NesCore
 import com.evan.nesdragon.emu.SaveStateManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
@@ -797,10 +796,8 @@ private fun DragonEmulatorScreen(
     }
 
     LaunchedEffect(romTitle, audioTrack) {
-        val targetFrameMs = 16L
         withContext(Dispatchers.Default) {
             while (isActive) {
-                val frameStart = System.nanoTime()
                 nesCore.stepFrame()
                 audioTrack.write(
                     nesCore.audioBuffer,
@@ -819,11 +816,6 @@ private fun DragonEmulatorScreen(
                         NesCore.SCREEN_HEIGHT
                     )
                     frameCounter++
-                }
-                val elapsedMs = (System.nanoTime() - frameStart) / 1_000_000L
-                val sleepMs = targetFrameMs - elapsedMs
-                if (sleepMs > 1L) {
-                    delay(sleepMs)
                 }
             }
         }
